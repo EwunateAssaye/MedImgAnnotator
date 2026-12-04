@@ -18,7 +18,7 @@ from medimg_annotator.imports import (
 from medimg_annotator.core import image_io as uio
 from medimg_annotator.core import obdet_io
 from medimg_annotator.core.config import Settings
-from medimg_annotator.ui.universal_input_dialog import UniversalInputDialog
+from medimg_annotator.ui.universal_input_dialog import pick_native_file_or_folder
 
 class IOControllerMixin:
     """Manages input loading, fuzzy mask pairing, saving masks/JPEG overlays, and ImPrep bridge."""
@@ -189,16 +189,39 @@ class IOControllerMixin:
                 except Exception as e:
                     messagebox.showerror("Error", str(e))
 
+    def _dialog_parent(self):
+        """Return self when hosted in a Tk window so native OS dialogs attach cleanly."""
+        return self if isinstance(self, tk.Misc) else None
+
+    @staticmethod
+    def _get_supported_filetypes():
+        """Build native file-picker filter entries for all supported image/mask formats."""
+        exts = list(uio.get_supported_extensions())
+        if ".nii.gz" in exts and ".gz" not in exts:
+            exts.append(".gz")
+        ext_patterns = " ".join(f"*{ext}" for ext in exts)
+        return [
+            ("All Supported Images & Volumes", ext_patterns),
+            ("NIfTI Volumes (*.nii;*.nii.gz)", "*.nii *.nii.gz *.gz"),
+            ("DICOM Images (*.dcm;*.ima;*.dicom)", "*.dcm *.ima *.dicom"),
+            ("2D Images (*.png;*.jpg;*.tif;*.bmp;*.webp)", "*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.webp"),
+            ("All Files (*.*)", "*.*"),
+        ]
+
     def select_folders(self):
-        """Open unified dialog to choose either an image folder (batch) or a single image."""
+        """Open native OS Explorer dialog to pick an input folder (batch) or a specific image file."""
         self.record_user_activity()
         settings = Settings()
         init_dir = self.image_dir or settings.value("last_image_dir", "")
         if not init_dir or not os.path.exists(init_dir):
             init_dir = os.path.expanduser("~")
 
-        dialog = UniversalInputDialog(self, initial_dir=init_dir, title="Select Input Image or Folder")
-        result = dialog.get_result()
+        result = pick_native_file_or_folder(
+            parent=self._dialog_parent(),
+            initial_dir=init_dir,
+            title="Select Input Folder or Image",
+            filetypes=self._get_supported_filetypes(),
+        )
         if not result or not result.get("path"):
             return
 
@@ -216,10 +239,12 @@ class IOControllerMixin:
 
     def select_batch_folder_direct(self):
         """Prompt natively for a batch image directory."""
+        self.record_user_activity()
         settings = Settings()
         init_dir = self.image_dir or settings.value("last_image_dir", "")
         img_dir = filedialog.askdirectory(
-            title="Select Batch Folder for Processing",
+            parent=self._dialog_parent(),
+            title="Select Input Image Folder",
             initialdir=init_dir if (init_dir and os.path.exists(init_dir)) else None,
         )
         if not img_dir:
@@ -230,14 +255,14 @@ class IOControllerMixin:
 
     def select_single_image_direct(self):
         """Prompt natively for a single input image file."""
+        self.record_user_activity()
         settings = Settings()
         init_dir = self.image_dir or settings.value("last_image_dir", "")
-        ext_patterns = " ".join([f"*{ext}" for ext in uio.get_supported_extensions()])
-        filetypes = [("All Supported Images & Volumes", ext_patterns), ("All Files (*.*)", "*.*")]
         chosen_path = filedialog.askopenfilename(
-            title="Select Single Image for Processing",
+            parent=self._dialog_parent(),
+            title="Select Input Image",
             initialdir=init_dir if (init_dir and os.path.exists(init_dir)) else None,
-            filetypes=filetypes,
+            filetypes=self._get_supported_filetypes(),
         )
         if not chosen_path:
             return
@@ -248,20 +273,24 @@ class IOControllerMixin:
         self._prompt_and_load_masks(img_dir, start_file=start_file, single_image=True)
 
     def _prompt_and_load_masks(self, img_dir, start_file=None, single_image=False):
-        """Prompt optionally for existing masks (folder or file) and trigger volume scan."""
+        """Prompt optionally for existing masks (native folder or file dialog) and trigger volume scan."""
         settings = Settings()
         self.single_image_mode = bool(single_image)
         self.specific_mask_file = None
         self.initial_start_file = start_file
+        parent = self._dialog_parent()
 
-        if messagebox.askyesno("Existing Masks?", "Do you have existing masks?"):
+        if messagebox.askyesno("Existing Masks?", "Do you have existing masks?", parent=parent):
             init_mask = self.mask_dir or settings.value("last_mask_dir", "") or img_dir
             if not init_mask or not os.path.exists(init_mask):
                 init_mask = os.path.expanduser("~")
 
-            dialog = UniversalInputDialog(self, initial_dir=init_mask, title="Select Existing Mask Folder or File")
-            result = dialog.get_result()
-
+            result = pick_native_file_or_folder(
+                parent=parent,
+                initial_dir=init_mask,
+                title="Select Existing Mask Folder or File",
+                filetypes=self._get_supported_filetypes(),
+            )
             if result and result.get("path"):
                 chosen_mask_path = result["path"]
                 if result.get("is_folder", False):
@@ -284,9 +313,12 @@ class IOControllerMixin:
 
     def select_output_folder(self):
         """Choose output destination folder for masks, ObDet exports, and time logs."""
+        self.record_user_activity()
         settings = Settings()
         init_out = self.output_dir or settings.value("last_output_dir", "") or self.image_dir
+        parent = self._dialog_parent()
         out_dir = filedialog.askdirectory(
+            parent=parent,
             title="Select Output Folder",
             initialdir=init_out if (init_out and os.path.exists(init_out)) else None,
         )
@@ -295,7 +327,9 @@ class IOControllerMixin:
             settings.setValue("last_output_dir", out_dir)
             self.update_csv_path_display()
             messagebox.showinfo(
-                "Output Set", f"Output folder set to:\n{out_dir}\n\nYou can now quick-save using 'S'."
+                "Output Set",
+                f"Output folder set to:\n{out_dir}\n\nYou can now quick-save using 'S'.",
+                parent=parent,
             )
 
     def get_best_mask_match(self, img_name, mask_files):

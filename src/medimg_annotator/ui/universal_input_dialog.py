@@ -2,7 +2,7 @@
 Unified single-panel dialog allowing selection of either a folder (batch) or a single image/mask file.
 """
 
-from medimg_annotator.imports import ctk, datetime, os, sys, tk, ttk
+from medimg_annotator.imports import ctk, ctypes, datetime, filedialog, os, sys, tk, ttk
 
 from medimg_annotator.core import image_io as uio
 
@@ -457,3 +457,359 @@ class UniversalInputDialog(ctk.CTkToplevel):
     def get_result(self):
         """Return {'path': str, 'is_folder': bool} or None if cancelled."""
         return self.result
+
+
+_CLSCTX_INPROC_SERVER = 1
+_COINIT_APARTMENTTHREADED = 2
+_SIGDN_FILESYSPATH = 0x80058000
+_SFGAO_FOLDER = 0x20000000
+_FOS_FORCEFILESYSTEM = 0x00000040
+_FOS_PATHMUSTEXIST = 0x00000800
+_FOS_FILEMUSTEXIST = 0x00001000
+_HR_CANCELLED = -2147023673       # HRESULT_FROM_WIN32(ERROR_CANCELLED) 0x800704C7
+_HR_E_NOINTERFACE = -2147467262   # 0x80004002
+_HR_E_NOTIMPL = -2147467263       # 0x80004001
+
+
+def _win32_make_guid(guid_str):
+    class _GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", ctypes.c_uint32),
+            ("Data2", ctypes.c_uint16),
+            ("Data3", ctypes.c_uint16),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    ole32 = ctypes.windll.ole32
+    ole32.IIDFromString.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+    ole32.IIDFromString.restype = ctypes.c_long
+    guid = _GUID()
+    hr = ole32.IIDFromString(guid_str, ctypes.byref(guid))
+    if hr != 0:
+        raise OSError(f"IIDFromString failed for {guid_str}: {hex(hr & 0xFFFFFFFF)}")
+    return guid
+
+
+def _com_vtable_fn(obj_ptr, index, restype, *argtypes):
+    vtable = ctypes.cast(obj_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(vtable[index])
+
+
+def _com_release(obj_ptr):
+    if obj_ptr:
+        _com_vtable_fn(obj_ptr, 2, ctypes.c_ulong)(obj_ptr)
+
+
+def _shell_item_to_path(psi_ptr):
+    if not psi_ptr:
+        return None
+    ole32 = ctypes.windll.ole32
+    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole32.CoTaskMemFree.restype = None
+    ppsz = ctypes.c_void_p()
+    hr = _com_vtable_fn(psi_ptr, 5, ctypes.c_long, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p))(
+        psi_ptr, _SIGDN_FILESYSPATH, ctypes.byref(ppsz)
+    )
+    if hr != 0 or not ppsz.value:
+        return None
+    try:
+        return ctypes.wstring_at(ppsz.value)
+    finally:
+        ole32.CoTaskMemFree(ppsz.value)
+
+
+def _shell_item_is_folder(psi_ptr):
+    if not psi_ptr:
+        return False
+    attrs = ctypes.c_uint32(0)
+    hr = _com_vtable_fn(psi_ptr, 6, ctypes.c_long, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))(
+        psi_ptr, _SFGAO_FOLDER, ctypes.byref(attrs)
+    )
+    return hr >= 0 and bool(attrs.value & _SFGAO_FOLDER)
+
+
+class _Win32DialogEventSink:
+    """COM event sink handling the native 'Select Folder' button on IFileOpenDialog."""
+
+    BTN_SELECT_FOLDER = 1001
+
+    def __init__(self, pfd):
+        self.pfd = pfd
+        self.refcount = 1
+        self.chosen_folder = None
+
+        qi_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        addref_t = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+        ev1_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)
+        ev2_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        ev3_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        ctrl_item_t = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32
+        )
+        ctrl_btn_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+        ctrl_chk_t = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+        )
+
+        self._cb_qi = qi_t(self._query_interface)
+        self._cb_addref = addref_t(self._add_ref)
+        self._cb_release = addref_t(self._release)
+        self._cb_file_ok = ev1_t(lambda _t, _p: 0)
+        self._cb_folder_changing = ev2_t(lambda _t, _p, _psi: 0)
+        self._cb_folder_change = ev1_t(lambda _t, _p: 0)
+        self._cb_selection_change = ev1_t(lambda _t, _p: 0)
+        self._cb_share_violation = ev3_t(lambda _t, _p, _psi, _r: _HR_E_NOTIMPL)
+        self._cb_type_change = ev1_t(lambda _t, _p: 0)
+        self._cb_overwrite = ev3_t(lambda _t, _p, _psi, _r: _HR_E_NOTIMPL)
+
+        self._cb_item_selected = ctrl_item_t(lambda _t, _c, _cid, _iid: 0)
+        self._cb_button_clicked = ctrl_btn_t(self._on_button_clicked)
+        self._cb_check_toggled = ctrl_chk_t(lambda _t, _c, _cid, _chk: 0)
+        self._cb_ctrl_activating = ctrl_btn_t(lambda _t, _c, _cid: 0)
+
+        self._events_vtbl = (ctypes.c_void_p * 10)(
+            ctypes.cast(self._cb_qi, ctypes.c_void_p),
+            ctypes.cast(self._cb_addref, ctypes.c_void_p),
+            ctypes.cast(self._cb_release, ctypes.c_void_p),
+            ctypes.cast(self._cb_file_ok, ctypes.c_void_p),
+            ctypes.cast(self._cb_folder_changing, ctypes.c_void_p),
+            ctypes.cast(self._cb_folder_change, ctypes.c_void_p),
+            ctypes.cast(self._cb_selection_change, ctypes.c_void_p),
+            ctypes.cast(self._cb_share_violation, ctypes.c_void_p),
+            ctypes.cast(self._cb_type_change, ctypes.c_void_p),
+            ctypes.cast(self._cb_overwrite, ctypes.c_void_p),
+        )
+        self._ctrl_vtbl = (ctypes.c_void_p * 7)(
+            ctypes.cast(self._cb_qi, ctypes.c_void_p),
+            ctypes.cast(self._cb_addref, ctypes.c_void_p),
+            ctypes.cast(self._cb_release, ctypes.c_void_p),
+            ctypes.cast(self._cb_item_selected, ctypes.c_void_p),
+            ctypes.cast(self._cb_button_clicked, ctypes.c_void_p),
+            ctypes.cast(self._cb_check_toggled, ctypes.c_void_p),
+            ctypes.cast(self._cb_ctrl_activating, ctypes.c_void_p),
+        )
+        self._events_obj = ctypes.c_void_p(ctypes.addressof(self._events_vtbl))
+        self._ctrl_obj = ctypes.c_void_p(ctypes.addressof(self._ctrl_vtbl))
+        self.events_ptr = ctypes.addressof(self._events_obj)
+        self.ctrl_ptr = ctypes.addressof(self._ctrl_obj)
+
+        self._b_iunknown = bytes(_win32_make_guid("{00000000-0000-0000-C000-000000000046}"))
+        self._b_events = bytes(_win32_make_guid("{973510db-7d7f-452b-8975-74a85828d354}"))
+        self._b_ctrl = bytes(_win32_make_guid("{36116642-D713-4b97-9B83-7484A9D00433}"))
+
+    def _query_interface(self, _this, riid_ptr, ppv_ptr):
+        req = ctypes.string_at(riid_ptr, 16)
+        out = ctypes.cast(ppv_ptr, ctypes.POINTER(ctypes.c_void_p))
+        if req == self._b_iunknown or req == self._b_events:
+            self.refcount += 1
+            out[0] = self.events_ptr
+            return 0
+        if req == self._b_ctrl:
+            self.refcount += 1
+            out[0] = self.ctrl_ptr
+            return 0
+        out[0] = 0
+        return _HR_E_NOINTERFACE
+
+    def _add_ref(self, _this):
+        self.refcount += 1
+        return self.refcount
+
+    def _release(self, _this):
+        self.refcount -= 1
+        return max(0, self.refcount)
+
+    def _on_button_clicked(self, _this, _pfdc, dw_id):
+        if dw_id != self.BTN_SELECT_FOLDER:
+            return 0
+        chosen = None
+        psi_sel = ctypes.c_void_p()
+        hr_sel = _com_vtable_fn(self.pfd, 14, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
+            self.pfd, ctypes.byref(psi_sel)
+        )
+        if hr_sel == 0 and psi_sel.value:
+            try:
+                if _shell_item_is_folder(psi_sel.value):
+                    chosen = _shell_item_to_path(psi_sel.value)
+            finally:
+                _com_release(psi_sel.value)
+        if not chosen:
+            psi_dir = ctypes.c_void_p()
+            hr_dir = _com_vtable_fn(self.pfd, 13, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
+                self.pfd, ctypes.byref(psi_dir)
+            )
+            if hr_dir == 0 and psi_dir.value:
+                try:
+                    chosen = _shell_item_to_path(psi_dir.value)
+                finally:
+                    _com_release(psi_dir.value)
+        if chosen:
+            self.chosen_folder = chosen
+            _com_vtable_fn(self.pfd, 23, ctypes.c_long, ctypes.c_long)(self.pfd, _HR_CANCELLED)
+        return 0
+
+
+def _win32_pick_file_or_folder(parent=None, initial_dir=None, title="Select Folder or File", filetypes=None):
+    """
+    Open the native Windows Explorer IFileOpenDialog supporting both folder and single-file selection:
+      - Navigate to or highlight a folder and click 'Select Folder' to choose the folder (batch).
+      - Navigate into a folder and open/double-click a specific file to choose that single image/mask.
+    """
+    class _FILTERSPEC(ctypes.Structure):
+        _fields_ = [("pszName", ctypes.c_wchar_p), ("pszSpec", ctypes.c_wchar_p)]
+
+    ole32 = ctypes.windll.ole32
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = None
+    ole32.CoCreateInstance.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    ole32.CoCreateInstance.restype = ctypes.c_long
+
+    shell32 = ctypes.windll.shell32
+    shell32.SHCreateItemFromParsingName.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    shell32.SHCreateItemFromParsingName.restype = ctypes.c_long
+
+    hr_init = ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
+    pfd = ctypes.c_void_p()
+    cookie = ctypes.c_uint32(0)
+    sink = None
+    try:
+        clsid_open = _win32_make_guid("{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}")
+        iid_open = _win32_make_guid("{d57c7288-d4ad-4768-be02-9d969532d960}")
+        iid_customize = _win32_make_guid("{e6fdd21a-163f-4975-9c8c-a69f1ba37034}")
+        iid_shell_item = _win32_make_guid("{43826d1e-e718-42ee-bc55-a1e261c37bfe}")
+
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(clsid_open), None, _CLSCTX_INPROC_SERVER, ctypes.byref(iid_open), ctypes.byref(pfd)
+        )
+        if hr != 0 or not pfd.value:
+            raise OSError(f"CoCreateInstance(FileOpenDialog) failed: {hex(hr & 0xFFFFFFFF)}")
+
+        _com_vtable_fn(pfd.value, 17, ctypes.c_long, ctypes.c_wchar_p)(pfd.value, str(title))
+
+        opts = ctypes.c_uint32(0)
+        if _com_vtable_fn(pfd.value, 10, ctypes.c_long, ctypes.POINTER(ctypes.c_uint32))(pfd.value, ctypes.byref(opts)) == 0:
+            _com_vtable_fn(pfd.value, 9, ctypes.c_long, ctypes.c_uint32)(
+                pfd.value, opts.value | _FOS_FORCEFILESYSTEM | _FOS_PATHMUSTEXIST | _FOS_FILEMUSTEXIST
+            )
+
+        if filetypes:
+            spec_items = []
+            for label, patterns in filetypes:
+                if isinstance(patterns, (list, tuple)):
+                    spec_str = ";".join(str(p).strip() for p in patterns if str(p).strip())
+                else:
+                    spec_str = ";".join(str(patterns).split())
+                if spec_str:
+                    spec_items.append(_FILTERSPEC(str(label), spec_str))
+            if spec_items:
+                specs = (_FILTERSPEC * len(spec_items))(*spec_items)
+                _com_vtable_fn(pfd.value, 4, ctypes.c_long, ctypes.c_uint, ctypes.POINTER(_FILTERSPEC))(
+                    pfd.value, len(spec_items), specs
+                )
+
+        if initial_dir and os.path.exists(initial_dir):
+            folder_path = os.path.abspath(os.path.dirname(initial_dir) if os.path.isfile(initial_dir) else initial_dir)
+            psi_init = ctypes.c_void_p()
+            hr_dir = shell32.SHCreateItemFromParsingName(
+                folder_path, None, ctypes.byref(iid_shell_item), ctypes.byref(psi_init)
+            )
+            if hr_dir == 0 and psi_init.value:
+                try:
+                    _com_vtable_fn(pfd.value, 12, ctypes.c_long, ctypes.c_void_p)(pfd.value, psi_init.value)
+                finally:
+                    _com_release(psi_init.value)
+
+        pfdc = ctypes.c_void_p()
+        hr_cust = _com_vtable_fn(pfd.value, 0, ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+            pfd.value, ctypes.byref(iid_customize), ctypes.byref(pfdc)
+        )
+        if hr_cust == 0 and pfdc.value:
+            try:
+                _com_vtable_fn(pfdc.value, 5, ctypes.c_long, ctypes.c_uint32, ctypes.c_wchar_p)(
+                    pfdc.value, _Win32DialogEventSink.BTN_SELECT_FOLDER, "Select Folder"
+                )
+            finally:
+                _com_release(pfdc.value)
+
+        sink = _Win32DialogEventSink(pfd.value)
+        _com_vtable_fn(pfd.value, 7, ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))(
+            pfd.value, sink.events_ptr, ctypes.byref(cookie)
+        )
+
+        hwnd = 0
+        if parent is not None and isinstance(parent, tk.Misc):
+            try:
+                wid = int(parent.winfo_id())
+                user32 = ctypes.windll.user32
+                user32.GetParent.argtypes = [ctypes.c_void_p]
+                user32.GetParent.restype = ctypes.c_void_p
+                top = user32.GetParent(wid)
+                hwnd = top if top else wid
+            except Exception:
+                hwnd = 0
+
+        hr_show = _com_vtable_fn(pfd.value, 3, ctypes.c_long, ctypes.c_void_p)(pfd.value, hwnd)
+        if sink.chosen_folder:
+            return {"path": os.path.abspath(sink.chosen_folder), "is_folder": True}
+        if hr_show == 0:
+            psi_res = ctypes.c_void_p()
+            hr_res = _com_vtable_fn(pfd.value, 20, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(
+                pfd.value, ctypes.byref(psi_res)
+            )
+            if hr_res == 0 and psi_res.value:
+                try:
+                    path = _shell_item_to_path(psi_res.value)
+                    if path:
+                        return {"path": os.path.abspath(path), "is_folder": os.path.isdir(path)}
+                finally:
+                    _com_release(psi_res.value)
+        if hr_show == _HR_CANCELLED:
+            return None
+        return None
+    finally:
+        if pfd.value and cookie.value:
+            try:
+                _com_vtable_fn(pfd.value, 8, ctypes.c_long, ctypes.c_uint32)(pfd.value, cookie.value)
+            except Exception:
+                pass
+        if pfd.value:
+            _com_release(pfd.value)
+        if hr_init in (0, 1):
+            ole32.CoUninitialize()
+
+
+def pick_native_file_or_folder(parent=None, initial_dir=None, title="Select Folder or File", filetypes=None):
+    """
+    Open a single native OS dialog that lets the user choose either a folder or a single image/mask file.
+    On Windows, uses the native Explorer IFileOpenDialog with a 'Select Folder' button alongside file opening.
+    On non-Windows systems (or if COM fails), falls back to the native OS directory picker.
+    """
+    if sys.platform == "win32":
+        try:
+            return _win32_pick_file_or_folder(
+                parent=parent, initial_dir=initial_dir, title=title, filetypes=filetypes
+            )
+        except Exception:
+            pass
+
+    chosen_dir = filedialog.askdirectory(
+        parent=parent if isinstance(parent, tk.Misc) else None,
+        title=title,
+        initialdir=initial_dir if (initial_dir and os.path.exists(initial_dir)) else None,
+    )
+    if not chosen_dir:
+        return None
+    return {"path": os.path.abspath(chosen_dir), "is_folder": True}

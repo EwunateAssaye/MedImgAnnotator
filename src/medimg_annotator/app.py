@@ -26,6 +26,19 @@ def resolve_asset_path(relative_path):
             return path
     return os.path.abspath(relative_path)
 
+def _enable_windows_native_dark_dialogs():
+    """Allow native Windows file/folder dialogs to follow the OS dark mode theme."""
+    if sys.platform != "win32":
+        return
+    try:
+        uxtheme = ctypes.WinDLL("uxtheme")
+        set_preferred_app_mode = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_int)((135, uxtheme))
+        flush_menu_themes = ctypes.WINFUNCTYPE(None)((136, uxtheme))
+        set_preferred_app_mode(1)  # AllowDark: follows Windows Dark/Light mode
+        flush_menu_themes()
+    except Exception:
+        pass
+
 def run_app():
     """Initialize dark theme appearance, configure taskbar AppUserModelID, and launch the GUI."""
     if sys.platform == "win32":
@@ -33,6 +46,7 @@ def run_app():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("medimg.annotator.2.0")
         except Exception:
             pass
+        _enable_windows_native_dark_dialogs()
 
     ctk.set_appearance_mode("Dark")
     ctk.set_default_color_theme("blue")
