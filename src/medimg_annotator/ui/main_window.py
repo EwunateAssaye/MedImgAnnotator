@@ -51,14 +51,12 @@ class NiftiMaskEditor(
         self.header = None
 
         # Batch and session paths
-        settings = Settings()
         self.image_dir = ""
         self.mask_dir = None
         self.specific_mask_file = None
         self.single_image_mode = False
         self.initial_start_file = None
-        saved_out = settings.value("last_output_dir", "")
-        self.output_dir = saved_out if (saved_out and os.path.exists(saved_out)) else ""
+        self.output_dir = ""
         self.file_list = []
         self.current_index = -1
 

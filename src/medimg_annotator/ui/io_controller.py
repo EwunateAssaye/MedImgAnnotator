@@ -209,7 +209,7 @@ class IOControllerMixin:
         ]
 
     def select_folders(self):
-        """Open native OS Explorer dialog to pick an input folder (batch) or a specific image file."""
+        """Open native dialogs in sequence: input image folder/file, input mask folder/file, then mandatory output folder."""
         self.record_user_activity()
         settings = Settings()
         init_dir = self.image_dir or settings.value("last_image_dir", "")
@@ -219,26 +219,23 @@ class IOControllerMixin:
         result = pick_native_file_or_folder(
             parent=self._dialog_parent(),
             initial_dir=init_dir,
-            title="Select Input Folder or Image",
+            title="Select Input Image Folder or File",
             filetypes=self._get_supported_filetypes(),
         )
         if not result or not result.get("path"):
             return
 
         chosen_path = result["path"]
-        if result.get("is_folder", False):
-            self.image_dir = chosen_path
-            settings.setValue("last_image_dir", chosen_path)
+        is_folder = bool(result.get("is_folder", False)) and not os.path.isfile(chosen_path)
+        if is_folder:
             self._prompt_and_load_masks(chosen_path, start_file=None, single_image=False)
         else:
             img_dir = os.path.dirname(chosen_path)
             start_file = os.path.basename(chosen_path)
-            self.image_dir = img_dir
-            settings.setValue("last_image_dir", img_dir)
             self._prompt_and_load_masks(img_dir, start_file=start_file, single_image=True)
 
     def select_batch_folder_direct(self):
-        """Prompt natively for a batch image directory."""
+        """Prompt natively for a batch image directory, then masks and mandatory output folder."""
         self.record_user_activity()
         settings = Settings()
         init_dir = self.image_dir or settings.value("last_image_dir", "")
@@ -249,12 +246,10 @@ class IOControllerMixin:
         )
         if not img_dir:
             return
-        self.image_dir = img_dir
-        settings.setValue("last_image_dir", img_dir)
         self._prompt_and_load_masks(img_dir, start_file=None, single_image=False)
 
     def select_single_image_direct(self):
-        """Prompt natively for a single input image file."""
+        """Prompt natively for a single input image file, then masks and mandatory output folder."""
         self.record_user_activity()
         settings = Settings()
         init_dir = self.image_dir or settings.value("last_image_dir", "")
@@ -268,18 +263,39 @@ class IOControllerMixin:
             return
         img_dir = os.path.dirname(chosen_path)
         start_file = os.path.basename(chosen_path)
-        self.image_dir = img_dir
-        settings.setValue("last_image_dir", img_dir)
         self._prompt_and_load_masks(img_dir, start_file=start_file, single_image=True)
 
+    def _prompt_mandatory_output_folder(self, parent=None, fallback_dir=None):
+        """Prompt mandatorily for an output directory; returns selected path or None if aborted."""
+        init_out = (
+            self.output_dir
+            if (self.output_dir and os.path.exists(self.output_dir))
+            else (fallback_dir if (fallback_dir and os.path.exists(fallback_dir)) else os.path.expanduser("~"))
+        )
+        while True:
+            out_dir = filedialog.askdirectory(
+                parent=parent,
+                title="Select Output Folder (Required)",
+                initialdir=init_out if (init_out and os.path.exists(init_out)) else None,
+            )
+            if out_dir:
+                return out_dir
+            retry = messagebox.askretrycancel(
+                "Output Folder Required",
+                "An output folder is required before loading images.\n\n"
+                "Click Retry to select an output folder, or Cancel to abort.",
+                parent=parent,
+            )
+            if not retry:
+                return None
+
     def _prompt_and_load_masks(self, img_dir, start_file=None, single_image=False):
-        """Prompt optionally for existing masks (native folder or file dialog) and trigger volume scan."""
+        """Prompt for existing masks (folder/file), then mandatory output folder, and trigger volume scan."""
         settings = Settings()
-        self.single_image_mode = bool(single_image)
-        self.specific_mask_file = None
-        self.initial_start_file = start_file
         parent = self._dialog_parent()
 
+        chosen_mask_dir = None
+        chosen_specific_mask = None
         if messagebox.askyesno("Existing Masks?", "Do you have existing masks?", parent=parent):
             init_mask = self.mask_dir or settings.value("last_mask_dir", "") or img_dir
             if not init_mask or not os.path.exists(init_mask):
@@ -293,20 +309,28 @@ class IOControllerMixin:
             )
             if result and result.get("path"):
                 chosen_mask_path = result["path"]
-                if result.get("is_folder", False):
-                    self.mask_dir = chosen_mask_path
-                    self.specific_mask_file = None
-                    settings.setValue("last_mask_dir", chosen_mask_path)
+                is_mask_folder = bool(result.get("is_folder", False)) and not os.path.isfile(chosen_mask_path)
+                if is_mask_folder:
+                    chosen_mask_dir = chosen_mask_path
+                    chosen_specific_mask = None
                 else:
-                    self.mask_dir = os.path.dirname(chosen_mask_path)
-                    self.specific_mask_file = chosen_mask_path
-                    settings.setValue("last_mask_dir", self.mask_dir)
-            else:
-                self.mask_dir = None
-                self.specific_mask_file = None
-        else:
-            self.mask_dir = None
-            self.specific_mask_file = None
+                    chosen_mask_dir = os.path.dirname(chosen_mask_path)
+                    chosen_specific_mask = chosen_mask_path
+
+        out_dir = self._prompt_mandatory_output_folder(parent=parent, fallback_dir=img_dir)
+        if not out_dir:
+            return
+
+        self.image_dir = img_dir
+        self.mask_dir = chosen_mask_dir
+        self.specific_mask_file = chosen_specific_mask
+        self.output_dir = out_dir
+        self.single_image_mode = bool(single_image)
+        self.initial_start_file = start_file
+
+        settings.setValue("last_image_dir", img_dir)
+        if chosen_mask_dir:
+            settings.setValue("last_mask_dir", chosen_mask_dir)
 
         self.scan_pairs(start_file=start_file, single_image=single_image)
         self.update_csv_path_display()
@@ -314,8 +338,7 @@ class IOControllerMixin:
     def select_output_folder(self):
         """Choose output destination folder for masks, ObDet exports, and time logs."""
         self.record_user_activity()
-        settings = Settings()
-        init_out = self.output_dir or settings.value("last_output_dir", "") or self.image_dir
+        init_out = self.output_dir or self.image_dir
         parent = self._dialog_parent()
         out_dir = filedialog.askdirectory(
             parent=parent,
@@ -324,7 +347,6 @@ class IOControllerMixin:
         )
         if out_dir:
             self.output_dir = out_dir
-            settings.setValue("last_output_dir", out_dir)
             self.update_csv_path_display()
             messagebox.showinfo(
                 "Output Set",
@@ -351,6 +373,10 @@ class IOControllerMixin:
 
     def scan_pairs(self, start_file=None, single_image=False):
         """Enumerate supported volumes in image_dir and load the initial case."""
+        if self.image_dir and os.path.isfile(self.image_dir):
+            start_file = start_file or os.path.basename(self.image_dir)
+            self.image_dir = os.path.dirname(self.image_dir)
+            single_image = True
         try:
             img_files = os.listdir(self.image_dir)
             valid_exts = uio.get_supported_extensions()

@@ -357,7 +357,7 @@ class StatsLoggerMixin:
                 base_dir = os.path.dirname(os.path.abspath(img_p))
         if not base_dir:
             settings = Settings()
-            base_dir = settings.value("last_output_dir", "") or settings.value("last_image_dir", "")
+            base_dir = settings.value("last_image_dir", "")
         if not base_dir or not os.path.isdir(base_dir):
             base_dir = os.path.expanduser("~")
         return os.path.normpath(os.path.join(base_dir, "annotation_time_log.csv"))

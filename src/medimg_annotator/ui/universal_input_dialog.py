@@ -462,11 +462,13 @@ class UniversalInputDialog(ctk.CTkToplevel):
 _CLSCTX_INPROC_SERVER = 1
 _COINIT_APARTMENTTHREADED = 2
 _SIGDN_FILESYSPATH = 0x80058000
+_SFGAO_STREAM = 0x00400000
 _SFGAO_FOLDER = 0x20000000
 _FOS_FORCEFILESYSTEM = 0x00000040
 _FOS_PATHMUSTEXIST = 0x00000800
 _FOS_FILEMUSTEXIST = 0x00001000
 _HR_CANCELLED = -2147023673       # HRESULT_FROM_WIN32(ERROR_CANCELLED) 0x800704C7
+_HR_E_FAIL = -2147467259          # 0x80004005
 _HR_E_NOINTERFACE = -2147467262   # 0x80004002
 _HR_E_NOTIMPL = -2147467263       # 0x80004001
 
@@ -521,22 +523,28 @@ def _shell_item_to_path(psi_ptr):
 def _shell_item_is_folder(psi_ptr):
     if not psi_ptr:
         return False
+    # Windows 11 sets SFGAO_FOLDER | SFGAO_STREAM on .gz/.zip/.tar archives.
+    # Always trust the filesystem path when available, and exclude SFGAO_STREAM otherwise.
+    path = _shell_item_to_path(psi_ptr)
+    if path:
+        return os.path.isdir(path)
     attrs = ctypes.c_uint32(0)
+    mask = _SFGAO_FOLDER | _SFGAO_STREAM
     hr = _com_vtable_fn(psi_ptr, 6, ctypes.c_long, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))(
-        psi_ptr, _SFGAO_FOLDER, ctypes.byref(attrs)
+        psi_ptr, mask, ctypes.byref(attrs)
     )
-    return hr >= 0 and bool(attrs.value & _SFGAO_FOLDER)
+    return hr >= 0 and bool(attrs.value & _SFGAO_FOLDER) and not bool(attrs.value & _SFGAO_STREAM)
 
 
 class _Win32DialogEventSink:
-    """COM event sink handling the native 'Select Folder' button on IFileOpenDialog."""
+    """COM event sink handling the native 'Select Folder' button and archive-file guards on IFileOpenDialog."""
 
     BTN_SELECT_FOLDER = 1001
 
     def __init__(self, pfd):
         self.pfd = pfd
         self.refcount = 1
-        self.chosen_folder = None
+        self.chosen_path = None
 
         qi_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
         addref_t = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
@@ -555,7 +563,7 @@ class _Win32DialogEventSink:
         self._cb_addref = addref_t(self._add_ref)
         self._cb_release = addref_t(self._release)
         self._cb_file_ok = ev1_t(lambda _t, _p: 0)
-        self._cb_folder_changing = ev2_t(lambda _t, _p, _psi: 0)
+        self._cb_folder_changing = ev2_t(self._on_folder_changing)
         self._cb_folder_change = ev1_t(lambda _t, _p: 0)
         self._cb_selection_change = ev1_t(lambda _t, _p: 0)
         self._cb_share_violation = ev3_t(lambda _t, _p, _psi, _r: _HR_E_NOTIMPL)
@@ -619,6 +627,17 @@ class _Win32DialogEventSink:
         self.refcount -= 1
         return max(0, self.refcount)
 
+    def _on_folder_changing(self, _this, _pfd, psi_folder):
+        # On Windows 11, double-clicking or opening a .nii.gz archive may try to browse inside it.
+        # Intercept real files and immediately select that single file instead of browsing inside.
+        if psi_folder:
+            path = _shell_item_to_path(psi_folder)
+            if path and os.path.isfile(path) and not os.path.isdir(path):
+                self.chosen_path = path
+                _com_vtable_fn(self.pfd, 23, ctypes.c_long, ctypes.c_long)(self.pfd, _HR_CANCELLED)
+                return _HR_E_FAIL
+        return 0
+
     def _on_button_clicked(self, _this, _pfdc, dw_id):
         if dw_id != self.BTN_SELECT_FOLDER:
             return 0
@@ -629,8 +648,9 @@ class _Win32DialogEventSink:
         )
         if hr_sel == 0 and psi_sel.value:
             try:
-                if _shell_item_is_folder(psi_sel.value):
-                    chosen = _shell_item_to_path(psi_sel.value)
+                sel_path = _shell_item_to_path(psi_sel.value)
+                if sel_path and os.path.exists(sel_path):
+                    chosen = sel_path
             finally:
                 _com_release(psi_sel.value)
         if not chosen:
@@ -640,11 +660,13 @@ class _Win32DialogEventSink:
             )
             if hr_dir == 0 and psi_dir.value:
                 try:
-                    chosen = _shell_item_to_path(psi_dir.value)
+                    dir_path = _shell_item_to_path(psi_dir.value)
+                    if dir_path and os.path.exists(dir_path):
+                        chosen = dir_path
                 finally:
                     _com_release(psi_dir.value)
         if chosen:
-            self.chosen_folder = chosen
+            self.chosen_path = chosen
             _com_vtable_fn(self.pfd, 23, ctypes.c_long, ctypes.c_long)(self.pfd, _HR_CANCELLED)
         return 0
 
@@ -762,8 +784,9 @@ def _win32_pick_file_or_folder(parent=None, initial_dir=None, title="Select Fold
                 hwnd = 0
 
         hr_show = _com_vtable_fn(pfd.value, 3, ctypes.c_long, ctypes.c_void_p)(pfd.value, hwnd)
-        if sink.chosen_folder:
-            return {"path": os.path.abspath(sink.chosen_folder), "is_folder": True}
+        if sink.chosen_path:
+            abs_path = os.path.abspath(sink.chosen_path)
+            return {"path": abs_path, "is_folder": os.path.isdir(abs_path)}
         if hr_show == 0:
             psi_res = ctypes.c_void_p()
             hr_res = _com_vtable_fn(pfd.value, 20, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))(

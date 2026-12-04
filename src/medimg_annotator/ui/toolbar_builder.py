@@ -36,9 +36,8 @@ class ToolbarBuilderMixin:
         ctk.CTkButton(
             g1_1, text="ImPrep", command=self.open_imprep, width=70, fg_color="#1f6aa5", hover_color="#144870"
         ).pack(side=tk.LEFT, padx=2)
-        self.btn_input = ctk.CTkButton(g1_1, text="Input", command=self.select_folders, width=70)
+        self.btn_input = ctk.CTkButton(g1_1, text="Input Output Paths", command=self.select_folders, width=144)
         self.btn_input.pack(side=tk.LEFT, padx=2)
-        ctk.CTkButton(g1_1, text="Output", command=self.select_output_folder, width=70).pack(side=tk.LEFT, padx=2)
         ctk.CTkButton(g1_1, text="Plugins", command=self.manage_plugins, width=70).pack(side=tk.LEFT, padx=2)
 
         g1_2 = self.create_toolbar_group(row1)
