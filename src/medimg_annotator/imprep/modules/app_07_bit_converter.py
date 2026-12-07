@@ -23,34 +23,27 @@ class BitConverterFrame(BaseNiftiTool):
         ctk.CTkRadioButton(info_card, text="16-bit signed integer (int16)", variable=self.bit_mode, value="int16", font=FONTS["body"], command=self.apply_realtime_change).pack(anchor="w", pady=2)
         ctk.CTkRadioButton(info_card, text="32-bit floating point (float32)", variable=self.bit_mode, value="float32", font=FONTS["body"], command=self.apply_realtime_change).pack(anchor="w", pady=2)
 
-    def process_slice(self, slice_data):
+    def _convert_array(self, arr):
         mode = self.bit_mode.get()
-        mn, mx = slice_data.min(), slice_data.max()
-
         if mode == "uint8":
+            f32 = np.asarray(arr, dtype=np.float32)
+            mn, mx = float(f32.min()), float(f32.max())
             if mx != mn:
-                return ((slice_data - mn) / (mx - mn) * 255.0).astype(np.uint8)
-            return np.zeros_like(slice_data, dtype=np.uint8)
-        elif mode == "int16":
-            return slice_data.astype(np.int16)
-        elif mode == "float32":
-            return slice_data.astype(np.float32)
+                out = np.array(f32, dtype=np.float32, copy=True)
+                out -= np.float32(mn)
+                out *= np.float32(255.0 / (mx - mn))
+                np.clip(out, 0.0, 255.0, out=out)
+                return out.astype(np.uint8)
+            return np.zeros(arr.shape, dtype=np.uint8)
+        if mode == "int16":
+            f32 = np.asarray(arr, dtype=np.float32)
+            return np.clip(np.rint(f32), -32768.0, 32767.0).astype(np.int16)
+        if mode == "float32":
+            return np.asarray(arr, dtype=np.float32)
+        return arr
 
-        return slice_data
+    def process_slice(self, slice_data):
+        return self._convert_array(slice_data)
 
     def process_volume(self, data, affine):
-        mode = self.bit_mode.get()
-        mn, mx = data.min(), data.max()
-
-        if mode == "uint8":
-            if mx != mn:
-                res = ((data - mn) / (mx - mn) * 255.0).astype(np.uint8)
-            else:
-                res = np.zeros_like(data, dtype=np.uint8)
-            return res, affine
-        elif mode == "int16":
-            return data.astype(np.int16), affine
-        elif mode == "float32":
-            return data.astype(np.float32), affine
-
-        return data, affine
+        return self._convert_array(data), affine

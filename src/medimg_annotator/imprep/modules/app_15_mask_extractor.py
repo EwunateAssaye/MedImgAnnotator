@@ -75,62 +75,47 @@ class MaskExtractorFrame(BaseNiftiTool):
         if self.vol_in is not None:
             self.apply_realtime_change()
 
-    def process_slice(self, slice_data):
-        vol = np.round(slice_data).astype(int)
+    def _extract_array(self, arr):
         mode = self.op_mode.get()
 
         if mode == "largest":
-            lbls, num_features = label(vol > 0)
+            # Operate directly on a 1-byte boolean mask to avoid allocating an int64 copy of the volume
+            lbls, num_features = label(arr > 0.5)
             if num_features == 0:
-                return slice_data
-            counts = np.bincount(lbls.flat)
+                return arr
+            counts = np.bincount(lbls.ravel())
             counts[0] = 0
-            max_lbl = counts.argmax()
+            max_lbl = int(counts.argmax())
             return (lbls == max_lbl).astype(np.uint8)
 
         user_input = self.ent_labels.get().strip()
         if not user_input:
-            return slice_data
+            return arr
 
         try:
+            vol_i32 = np.rint(arr).astype(np.int32)
             if mode == "target":
                 target_id = int(user_input)
-                return (vol == target_id).astype(np.uint8)
-            elif mode == "merge":
-                target_ids = [int(x.strip()) for x in user_input.replace(' ', '').split(',') if x.strip().isdigit()]
-                return np.isin(vol, target_ids).astype(np.uint8)
+                return (vol_i32 == target_id).astype(np.uint8)
+            if mode == "merge":
+                target_ids = []
+                for token in user_input.split(","):
+                    tok = token.strip()
+                    if tok:
+                        try:
+                            target_ids.append(int(tok))
+                        except ValueError:
+                            pass
+                if not target_ids:
+                    return np.zeros(arr.shape, dtype=np.uint8)
+                return np.isin(vol_i32, target_ids).astype(np.uint8)
         except Exception:
             pass
 
-        return slice_data
+        return arr
+
+    def process_slice(self, slice_data):
+        return self._extract_array(slice_data)
 
     def process_volume(self, data, affine):
-        vol = np.round(data).astype(int)
-        mode = self.op_mode.get()
-
-        if mode == "largest":
-            lbls, num_features = label(vol > 0)
-            if num_features == 0:
-                return data, affine
-            counts = np.bincount(lbls.flat)
-            counts[0] = 0
-            max_lbl = counts.argmax()
-            return (lbls == max_lbl).astype(np.uint8), affine
-
-        user_input = self.ent_labels.get().strip()
-        if not user_input:
-            return data, affine
-
-        try:
-            if mode == "target":
-                target_id = int(user_input)
-                result = (vol == target_id).astype(np.uint8)
-                return result, affine
-            elif mode == "merge":
-                target_ids = [int(x.strip()) for x in user_input.replace(' ', '').split(',') if x.strip().isdigit()]
-                mask = np.isin(vol, target_ids)
-                return mask.astype(np.uint8), affine
-        except:
-            pass
-
-        return data, affine
+        return self._extract_array(data), affine

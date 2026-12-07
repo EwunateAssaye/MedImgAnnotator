@@ -12,6 +12,7 @@ from medimg_annotator.imports import (
     tk,
 )
 
+from medimg_annotator.imprep.base import natural_sort_key, ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
 
 class PngToNiftiFrame(ctk.CTkFrame):
@@ -100,28 +101,45 @@ class PngToNiftiFrame(ctk.CTkFrame):
             self.output_var.set(f)
 
     def run(self):
-        threading.Thread(target=self._proc, daemon=True).start()
+        in_dir = self.input_var.get().strip()
+        out_dir = self.output_var.get().strip()
+        try:
+            spacing = (float(self.spacing_x.get()), float(self.spacing_y.get()), float(self.spacing_z.get()))
+        except Exception:
+            spacing = (1.0, 1.0, 1.0)
+        threading.Thread(target=self._proc, args=(in_dir, out_dir, spacing), daemon=True).start()
 
-    def _proc(self):
-        in_dir = self.input_var.get()
-        out_dir = self.output_var.get()
+    def _proc(self, in_dir=None, out_dir=None, spacing=None):
+        if in_dir is None:
+            in_dir = self.input_var.get().strip()
+        if out_dir is None:
+            out_dir = self.output_var.get().strip()
+        if spacing is None:
+            try:
+                spacing = (float(self.spacing_x.get()), float(self.spacing_y.get()), float(self.spacing_z.get()))
+            except Exception:
+                spacing = (1.0, 1.0, 1.0)
 
         if not in_dir or not out_dir:
-            messagebox.showerror("Missing Paths", "Please specify both input and output folders.")
+            ui_call(self, lambda: messagebox.showerror("Missing Paths", "Please specify both input and output folders."))
             return
 
         try:
-            self.btn_run.configure(state="disabled", text="CONVERTING...")
-            self.status_var.set("Scanning image slices...")
+            ui_call(self, lambda: self.btn_run.configure(state="disabled", text="CONVERTING..."))
+            ui_call(self, lambda: self.status_var.set("Scanning image slices..."))
 
-            exts = ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp')
-            files = sorted([f for f in os.listdir(in_dir) if f.lower().endswith(exts)])
+            exts = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+            files = sorted(
+                (f for f in os.listdir(in_dir) if f.lower().endswith(exts)),
+                key=natural_sort_key,
+            )
             if not files:
-                messagebox.showwarning("No Images", "No compatible 2D image files found in the input folder.")
+                ui_call(self, lambda: messagebox.showwarning("No Images", "No compatible 2D image files found in the input folder."))
                 return
 
-            self.status_var.set(f"Stacking {len(files)} slices...")
+            ui_call(self, lambda n=len(files): self.status_var.set(f"Stacking {n} slices..."))
             slices = []
+            ref_shape = None
             for f in files:
                 img = io.imread(os.path.join(in_dir, f))
                 if img.ndim == 3:
@@ -133,27 +151,27 @@ class PngToNiftiFrame(ctk.CTkFrame):
                         img = img[..., 0]
                     else:
                         img = np.mean(img, axis=2)
-                slices.append(img)
+                img_f32 = np.asarray(img, dtype=np.float32)
+                if ref_shape is None:
+                    ref_shape = img_f32.shape
+                elif img_f32.shape != ref_shape:
+                    raise ValueError(f"Slice '{f}' has shape {img_f32.shape}, expected {ref_shape}.")
+                slices.append(img_f32)
 
-            # Vol shape: (H, W, D) -> transpose to (W, H, D) for standard radiological viewing
             vol = np.stack(slices, axis=-1)
-
-            try:
-                dx = float(self.spacing_x.get())
-                dy = float(self.spacing_y.get())
-                dz = float(self.spacing_z.get())
-            except:
-                dx, dy, dz = 1.0, 1.0, 1.0
+            dx, dy, dz = spacing
+            os.makedirs(out_dir, exist_ok=True)
 
             affine = np.diag([dx, dy, dz, 1.0])
-            nii = nib.Nifti1Image(vol.astype(np.float32), affine)
+            nii = nib.Nifti1Image(vol, affine)
             out_file = os.path.join(out_dir, "volume_from_stack.nii.gz")
             nib.save(nii, out_file)
 
-            self.status_var.set("Conversion completed successfully!")
-            messagebox.showinfo("Success", f"3D volume successfully created:\n{out_file}")
+            ui_call(self, lambda: self.status_var.set("Conversion completed successfully!"))
+            ui_call(self, lambda p=out_file: messagebox.showinfo("Success", f"3D volume successfully created:\n{p}"))
         except Exception as e:
-            self.status_var.set(f"Error: {e}")
-            messagebox.showerror("Conversion Failed", str(e))
+            err_msg = str(e)
+            ui_call(self, lambda m=err_msg: self.status_var.set(f"Error: {m}"))
+            ui_call(self, lambda m=err_msg: messagebox.showerror("Conversion Failed", m))
         finally:
-            self.btn_run.configure(state="normal", text="CONVERT STACK TO NIFTI")
+            ui_call(self, lambda: self.btn_run.configure(state="normal", text="CONVERT STACK TO NIFTI"))

@@ -39,21 +39,48 @@ class EdgeEnhancerFrame(BaseNiftiTool):
         self.apply_realtime_change()
 
     def process_slice(self, slice_data):
-        mn, mx = slice_data.min(), slice_data.max()
-        d = (slice_data - mn) / (mx - mn) if mx != mn else slice_data
-        sig = self.slider_s.get()
-        e = feature.canny(d, sigma=sig)
-        result = d + (self.slider_a.get() * e)
-        return (result * (mx - mn) + mn)
+        d = np.array(slice_data, dtype=np.float32, copy=True)
+        mn, mx = float(d.min()), float(d.max())
+        span = mx - mn
+        if span <= 0.0:
+            return d
+
+        d -= np.float32(mn)
+        d *= np.float32(1.0 / span)
+        sig = float(self.slider_s.get())
+        alpha = np.float32(self.slider_a.get())
+        edge = feature.canny(d, sigma=sig)
+        if alpha != 0.0:
+            d[edge] += alpha
+        d *= np.float32(span)
+        d += np.float32(mn)
+        return d
 
     def process_volume(self, data, affine):
-        mn, mx = data.min(), data.max()
-        d = (data - mn) / (mx - mn) if mx != mn else data
-        e = np.zeros_like(d)
+        d = np.array(data, dtype=np.float32, copy=True)
+        mn, mx = float(d.min()), float(d.max())
+        span = mx - mn
+        if span <= 0.0:
+            return d, affine
 
-        sig = self.slider_s.get()
-        for z in range(data.shape[2]):
-            e[:, :, z] = feature.canny(d[:, :, z], sigma=sig)
+        d -= np.float32(mn)
+        d *= np.float32(1.0 / span)
 
-        result = d + (self.slider_a.get() * e)
-        return (result * (mx - mn) + mn), affine
+        sig = float(self.slider_s.get())
+        alpha = np.float32(self.slider_a.get())
+        if alpha != 0.0:
+            if d.ndim == 2:
+                edge = feature.canny(d, sigma=sig)
+                d[edge] += alpha
+            else:
+                for z in range(d.shape[2]):
+                    sl = d[:, :, z]
+                    # Skip blank/constant slices (e.g. empty background air) where Canny yields all False
+                    if float(sl.min()) == float(sl.max()):
+                        continue
+                    edge = feature.canny(sl, sigma=sig)
+                    sl[edge] += alpha
+
+        d *= np.float32(span)
+        d += np.float32(mn)
+        return d, affine

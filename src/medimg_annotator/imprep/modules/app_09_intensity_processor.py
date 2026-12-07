@@ -94,58 +94,42 @@ class IntensityProcessorFrame(BaseNiftiTool):
         super().init_slider()
         self._sync_band_sliders()
 
-    def load_preview(self, path):
-        super().load_preview(path)
-        self._sync_band_sliders()
-
-    def process_slice(self, slice_data):
-        d = np.copy(slice_data).astype(np.float32)
+    def _apply_intensity(self, arr):
+        d = np.array(arr, dtype=np.float32, copy=True)
         if self.use_clip.get():
             try:
                 mn_val = float(self.hu_min.get())
                 mx_val = float(self.hu_max.get())
-                d = np.clip(d, mn_val, mx_val)
+                if mn_val > mx_val:
+                    mn_val, mx_val = mx_val, mn_val
+                np.clip(d, np.float32(mn_val), np.float32(mx_val), out=d)
             except Exception:
                 pass
 
         if self.use_band.get():
-            low = self.band_low.get()
-            high = self.band_high.get()
-            mask = (d >= low) & (d <= high)
-            d = np.where(mask, d, 0)
+            low = float(self.band_low.get())
+            high = float(self.band_high.get())
+            if low > high:
+                low, high = high, low
+            d[(d < np.float32(low)) | (d > np.float32(high))] = np.float32(0.0)
 
         mode = self.scale_mode.get()
         if mode != "none":
-            d_min, d_max = d.min(), d.max()
+            d_min, d_max = float(d.min()), float(d.max())
             if d_max > d_min:
-                d = (d - d_min) / (d_max - d_min)
+                d -= np.float32(d_min)
+                scale = (255.0 if mode == "255" else 1.0) / (d_max - d_min)
+                d *= np.float32(scale)
                 if mode == "255":
-                    d = (d * 255.0).astype(np.uint8)
+                    np.clip(d, 0.0, 255.0, out=d)
+                    return d.astype(np.uint8)
+            elif mode == "255":
+                return np.zeros(d.shape, dtype=np.uint8)
 
         return d
 
+    def process_slice(self, slice_data):
+        return self._apply_intensity(slice_data)
+
     def process_volume(self, data, affine):
-        d = np.copy(data).astype(np.float32)
-        if self.use_clip.get():
-            try:
-                mn_val = float(self.hu_min.get())
-                mx_val = float(self.hu_max.get())
-                d = np.clip(d, mn_val, mx_val)
-            except:
-                pass
-
-        if self.use_band.get():
-            low = self.band_low.get()
-            high = self.band_high.get()
-            mask = (d >= low) & (d <= high)
-            d = np.where(mask, d, 0)
-
-        mode = self.scale_mode.get()
-        if mode != "none":
-            d_min, d_max = d.min(), d.max()
-            if d_max > d_min:
-                d = (d - d_min) / (d_max - d_min)
-                if mode == "255":
-                    d = (d * 255.0).astype(np.uint8)
-
-        return d, affine
+        return self._apply_intensity(data), affine

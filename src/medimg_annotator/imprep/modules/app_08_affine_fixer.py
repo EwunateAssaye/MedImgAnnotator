@@ -42,8 +42,8 @@ class AffineFixerFrame(BaseNiftiTool):
             try:
                 img = nib.Nifti1Image(data, affine)
                 canonical_img = nib.as_closest_canonical(img)
-                return canonical_img.get_fdata(dtype=np.float32), canonical_img.affine
-            except:
+                return np.asarray(canonical_img.dataobj, dtype=np.float32), canonical_img.affine
+            except Exception:
                 pass
 
         # Diagonal Orthogonal Fallback
@@ -51,6 +51,7 @@ class AffineFixerFrame(BaseNiftiTool):
         origin = affine[:3, 3]
         new_aff = np.eye(4)
         for i in range(3):
-            new_aff[i, i] = sp[i] if affine[i, i] >= 0 else -sp[i]
+            mag = float(sp[i]) if sp[i] > 0 else 1.0
+            new_aff[i, i] = mag if affine[i, i] >= 0 else -mag
         new_aff[:3, 3] = origin
         return data, new_aff

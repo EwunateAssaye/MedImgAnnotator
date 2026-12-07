@@ -7,12 +7,14 @@ from medimg_annotator.imports import (
     messagebox,
     os,
     pydicom,
+    re,
     shutil,
     tempfile,
     threading,
     tk,
 )
 
+from medimg_annotator.imprep.base import ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
 
 class DicomConverterFrame(ctk.CTkFrame):
@@ -141,7 +143,9 @@ class DicomConverterFrame(ctk.CTkFrame):
         self.pbar.set(0)
 
     def sanitize_filename(self, name):
-        return str(name).replace(" ", "_").replace("/", "-").replace("\\", "-").replace(":", "").replace("*", "")
+        cleaned = str(name).strip().replace(" ", "_")
+        cleaned = re.sub(r'[<>:"/\\|?*]+', "-", cleaned)
+        return cleaned.strip(".-_") or "volume"
 
     def is_dicom_file(self, filepath):
         if os.path.basename(filepath).upper() == "DICOMDIR":
@@ -149,39 +153,61 @@ class DicomConverterFrame(ctk.CTkFrame):
         if not os.path.isfile(filepath):
             return False
         try:
-            with open(filepath, 'rb') as f:
+            with open(filepath, "rb") as f:
                 f.seek(128)
-                if f.read(4) == b'DICM':
+                if f.read(4) == b"DICM":
                     return True
-        except:
+        except Exception:
             pass
         try:
-            pydicom.dcmread(filepath, stop_before_pixels=True)
+            pydicom.dcmread(filepath, stop_before_pixels=True, specific_tags=["SeriesInstanceUID"])
             return True
-        except:
+        except Exception:
             return False
+
+    def _read_dicom_index_tags(self, filepath):
+        """Read only SeriesInstanceUID and EchoTime in a single fast header pass."""
+        if os.path.basename(filepath).upper() == "DICOMDIR":
+            return None
+        try:
+            ds = pydicom.dcmread(
+                filepath,
+                stop_before_pixels=True,
+                specific_tags=["SeriesInstanceUID", "EchoTime"],
+            )
+            uid = ds.get("SeriesInstanceUID")
+            if not uid:
+                return None
+            te = ds.get("EchoTime", 0)
+            try:
+                te_key = round(float(te), 1)
+            except Exception:
+                te_key = 0
+            return str(uid), te_key
+        except Exception:
+            return None
 
     def load_csv_data(self, csv_path):
         data_map = {}
         try:
-            with open(csv_path, 'r', encoding='utf-8-sig') as f:
+            with open(csv_path, "r", encoding="utf-8-sig") as f:
                 reader = csv.DictReader(f)
                 headers = reader.fieldnames or []
                 key_col = "SeriesInstanceUID" if "SeriesInstanceUID" in headers else "PatientID"
                 if key_col not in headers:
                     return {}
                 for row in reader:
-                    val = row[key_col].strip()
+                    val = (row.get(key_col) or "").strip()
                     if val:
                         data_map[val] = row
             return data_map
-        except:
+        except Exception:
             return {}
 
     def start_thread(self):
-        input_dir = self.input_path_var.get()
-        output_dir = self.output_path_var.get()
-        csv_path = self.csv_path_var.get()
+        input_dir = self.input_path_var.get().strip()
+        output_dir = self.output_path_var.get().strip()
+        csv_path = self.csv_path_var.get().strip()
 
         if not input_dir or not output_dir:
             messagebox.showerror("Missing Paths", "Please select both input and output folders.")
@@ -196,12 +222,12 @@ class DicomConverterFrame(ctk.CTkFrame):
             os.makedirs(output_dir, exist_ok=True)
 
             if csv_path and os.path.isfile(csv_path):
-                self.status_var.set("Loading CSV Data...")
+                ui_call(self, lambda: self.status_var.set("Loading CSV Data..."))
                 self.metadata_map = self.load_csv_data(csv_path)
             else:
                 self.metadata_map = {}
 
-            self.status_var.set("Deep Scan: indexing files by UID and Echo Time...")
+            ui_call(self, lambda: self.status_var.set("Deep Scan: indexing files by UID and Echo Time..."))
             series_registry = {}
 
             file_count = 0
@@ -209,38 +235,28 @@ class DicomConverterFrame(ctk.CTkFrame):
                 for f in files:
                     full_path = os.path.join(current_root, f)
                     if file_count % 100 == 0:
-                        self.status_var.set(f"Scanning file #{file_count}...")
+                        fc = file_count
+                        ui_call(self, lambda c=fc: self.status_var.set(f"Scanning file #{c}..."))
                     file_count += 1
 
-                    if self.is_dicom_file(full_path):
-                        try:
-                            ds = pydicom.dcmread(full_path, stop_before_pixels=True)
-                            uid = ds.get("SeriesInstanceUID")
-                            te = ds.get("EchoTime", 0)
-                            try:
-                                te_key = round(float(te), 1)
-                            except:
-                                te_key = 0
-
-                            if uid:
-                                unique_key = (uid, te_key)
-                                if unique_key not in series_registry:
-                                    series_registry[unique_key] = []
-                                series_registry[unique_key].append(full_path)
-                        except:
-                            continue
+                    tags = self._read_dicom_index_tags(full_path)
+                    if tags is not None:
+                        series_registry.setdefault(tags, []).append(full_path)
 
             total_groups = len(series_registry)
             if total_groups == 0:
-                self.status_var.set("No DICOM series found.")
-                self.finish_process()
+                ui_call(self, lambda: self.status_var.set("No DICOM series found."))
                 return
 
             # Convert Series
             for i, (key, file_list) in enumerate(series_registry.items()):
                 uid, echo_time = key
                 try:
-                    first_ds = pydicom.dcmread(file_list[0], stop_before_pixels=True)
+                    first_ds = pydicom.dcmread(
+                        file_list[0],
+                        stop_before_pixels=True,
+                        specific_tags=["PatientID", "SeriesDescription", "ProtocolName"],
+                    )
                     patient_id = str(first_ds.get("PatientID", "UnknownID"))
                     series_desc = str(first_ds.get("SeriesDescription", first_ds.get("ProtocolName", "UnknownSeq")))
 
@@ -260,30 +276,27 @@ class DicomConverterFrame(ctk.CTkFrame):
 
                     final_base = self.sanitize_filename(final_base)
 
-                    self.status_var.set(f"Converting ({i+1}/{total_groups}): {final_base}")
                     progress = (i + 1) / total_groups
-                    self.progress_var.set(progress)
-                    self.pbar.set(progress)
+                    msg = f"Converting ({i + 1}/{total_groups}): {final_base}"
+                    ui_call(self, lambda m=msg, p=progress: (self.status_var.set(m), self.progress_var.set(p), self.pbar.set(p)))
 
                     with tempfile.TemporaryDirectory() as temp_dir:
-                        for src_file in file_list:
+                        for idx_f, src_file in enumerate(file_list):
                             base_name = os.path.basename(src_file)
                             dst_path = os.path.join(temp_dir, base_name)
                             if os.path.exists(dst_path):
-                                dst_path = os.path.join(temp_dir, f"dup_{os.urandom(2).hex()}_{base_name}")
+                                dst_path = os.path.join(temp_dir, f"dup_{idx_f}_{base_name}")
                             try:
                                 os.link(src_file, dst_path)
                             except Exception:
-                                shutil.copy(src_file, dst_path)
+                                shutil.copy2(src_file, dst_path)
 
                         dicom2nifti.convert_directory(temp_dir, temp_dir, compression=True, reorient=True)
 
-                        generated = [f for f in os.listdir(temp_dir) if f.endswith('.nii.gz')]
+                        generated = sorted(f for f in os.listdir(temp_dir) if f.endswith(".nii.gz"))
                         for nifti in generated:
                             src = os.path.join(temp_dir, nifti)
-                            target_name = f"{final_base}.nii.gz"
-                            if len(generated) > 1:
-                                target_name = f"{final_base}_{nifti}"
+                            target_name = f"{final_base}.nii.gz" if len(generated) == 1 else f"{final_base}_{nifti}"
 
                             dest = os.path.join(output_dir, target_name)
                             c = 1
@@ -296,13 +309,14 @@ class DicomConverterFrame(ctk.CTkFrame):
                 except Exception as e:
                     print(f"Error on {uid}: {e}")
 
-            self.status_var.set("All conversions complete!")
-            messagebox.showinfo("Success", f"Processed {total_groups} unique volumes (split by TE).")
+            ui_call(self, lambda: self.status_var.set("All conversions complete!"))
+            ui_call(self, lambda tg=total_groups: messagebox.showinfo("Success", f"Processed {tg} unique volumes (split by TE)."))
         except Exception as e:
-            self.status_var.set(f"Error: {e}")
-            messagebox.showerror("Error", str(e))
+            err_msg = str(e)
+            ui_call(self, lambda m=err_msg: self.status_var.set(f"Error: {m}"))
+            ui_call(self, lambda m=err_msg: messagebox.showerror("Error", m))
         finally:
-            self.finish_process()
+            ui_call(self, self.finish_process)
 
     def finish_process(self):
         self.is_running = False

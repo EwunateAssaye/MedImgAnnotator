@@ -93,6 +93,7 @@ class ImPrepWindow(ctk.CTkToplevel):
         for key in ("<Left>", "<Right>", "<Up>", "<Down>", "<Prior>", "<Next>"):
             self.bind(key, self._on_key_nav)
             self.main_container.bind(key, self._on_key_nav)
+        self.bind("<Map>", lambda _e: self._refresh_bridge_status())
 
     def _build_dashboard(self):
         dash = ctk.CTkScrollableFrame(self.main_container, fg_color=COLORS["bg_dark"], corner_radius=0)
@@ -156,16 +157,31 @@ class ImPrepWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             bridge_card, text="Workstation Bridge Status", font=FONTS["sub_header"], text_color=COLORS["text_secondary"]
         ).pack(anchor="w", padx=15, pady=(12, 4))
-        has_editor = self.editor is not None and getattr(self.editor, "img_data", None) is not None
-        status_txt = f"Connected to MedImgAnnotator ({'Active volume loaded in canvas' if has_editor else 'Canvas is currently idle'})"
-        ctk.CTkLabel(
+        self._lbl_bridge_status = ctk.CTkLabel(
             bridge_card,
-            text=f"• {status_txt}",
+            text="",
             font=FONTS["body"],
-            text_color=COLORS["success"] if has_editor else COLORS["text_muted"],
-        ).pack(anchor="w", padx=15, pady=(0, 12))
+            text_color=COLORS["text_muted"],
+        )
+        self._lbl_bridge_status.pack(anchor="w", padx=15, pady=(0, 12))
+        self._refresh_bridge_status()
 
         return dash
+
+    def _refresh_bridge_status(self):
+        """Sync dashboard workstation bridge indicator with MedImgAnnotator's live state."""
+        lbl = getattr(self, "_lbl_bridge_status", None)
+        if lbl is None:
+            return
+        try:
+            has_editor = self.editor is not None and getattr(self.editor, "img_data", None) is not None
+            status_txt = f"Connected to MedImgAnnotator ({'Active volume loaded in canvas' if has_editor else 'Canvas is currently idle'})"
+            lbl.configure(
+                text=f"• {status_txt}",
+                text_color=COLORS["success"] if has_editor else COLORS["text_muted"],
+            )
+        except Exception:
+            pass
 
     def open_tool(self, Cls, name):
         """Lazily instantiate tool frame on first selection and display it."""

@@ -1,5 +1,5 @@
 # imprep/modules/app_06_compressor.py
-from medimg_annotator.imports import ctk
+from medimg_annotator.imports import ctk, nib, np, os
 from medimg_annotator.imprep.base import BaseNiftiTool
 from medimg_annotator.imprep.config import COLORS, FONTS
 
@@ -25,3 +25,18 @@ class CompressorFrame(BaseNiftiTool):
 
     def process_volume(self, data, affine):
         return data, affine
+
+    def _process_batch_file(self, in_path, out_path):
+        """Truly lossless pass-through compression preserving exact raw voxel dtype, slope/intercept, and header."""
+        nii = nib.load(in_path)
+        raw_data = np.asanyarray(nii.dataobj)
+        hdr = nii.header.copy() if (nii.header is not None and hasattr(nii.header, "copy")) else None
+        nib.save(nib.Nifti1Image(raw_data, nii.affine, hdr), out_path)
+
+    def _save_nifti(self, data, affine, header, save_path):
+        """When compressing a single file loaded from disk, preserve raw voxel dtype & header losslessly."""
+        in_p = self.path_in.get().strip()
+        if self.mode.get() == "single" and in_p and os.path.isfile(in_p) and os.path.basename(in_p) == self.current_fname:
+            self._process_batch_file(in_p, save_path)
+            return
+        super()._save_nifti(data, affine, header, save_path)

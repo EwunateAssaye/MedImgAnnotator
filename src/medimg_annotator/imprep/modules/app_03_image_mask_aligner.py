@@ -13,7 +13,13 @@ from medimg_annotator.imports import (
 )
 
 from medimg_annotator.imprep.config import COLORS, FONTS
-from medimg_annotator.imprep.base import get_out_name
+from medimg_annotator.imprep.base import (
+    build_nifti_header,
+    get_out_name,
+    natural_sort_key,
+    normalize_preview_volume,
+    ui_call,
+)
 
 class ImageMaskAlignerFrame(ctk.CTkFrame):
     def __init__(self, parent, title, controller):
@@ -74,8 +80,12 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
 
         self.row_img = self._make_row(self.grp_io, "Image:", self.path_img, self.load_img)
         self.row_msk = self._make_row(self.grp_io, "Mask:", self.path_msk, self.load_msk)
-        self.row_batch = self._make_row(self.grp_io, "In Folder:", self.path_batch_in, lambda: self.path_batch_in.set(filedialog.askdirectory()))
-        self.row_out = self._make_row(self.grp_io, "Out Folder:", self.path_out, lambda: self.path_out.set(filedialog.askdirectory()))
+        self.row_batch = self._make_row(
+            self.grp_io, "In Folder:", self.path_batch_in, lambda: self._browse_dir_into(self.path_batch_in)
+        )
+        self.row_out = self._make_row(
+            self.grp_io, "Out Folder:", self.path_out, lambda: self._browse_dir_into(self.path_out)
+        )
 
         # Transformations Card
         grp_trans = ctk.CTkFrame(self.ctrl_frame, fg_color=COLORS["bg_card"], corner_radius=6)
@@ -211,41 +221,42 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
             self._style_ax()
             self.canvas.draw_idle()
 
+    def _browse_dir_into(self, var):
+        res = filedialog.askdirectory()
+        if res:
+            var.set(res)
+
     def load_img(self):
         f = filedialog.askopenfilename(title="Select NIfTI Image", filetypes=[("NIfTI", "*.nii *.nii.gz")])
         if f:
-            self.path_img.set(f)
-            nii = nib.load(f)
-            d = nii.get_fdata()
-            if d.ndim > 3 and d.shape[2] == 1 and d.shape[3] > 1:
-                d = np.squeeze(d, axis=2)
-            while d.ndim > 3:
-                d = d[..., 0]
-            if d.ndim == 2:
-                d = d[:, :, np.newaxis]
-            self.vol_img, self.aff_img, self.header_img = d, nii.affine, nii.header
-            self.fname_img = os.path.basename(f)
-            self._im_img = None
-            self._im_msk = None
-            self.init_slider()
-            self.update_vis()
+            try:
+                self.path_img.set(f)
+                nii = nib.load(f)
+                d = normalize_preview_volume(nii.get_fdata(dtype=np.float32))
+                hdr = nii.header.copy() if (nii.header is not None and hasattr(nii.header, "copy")) else nii.header
+                self.vol_img, self.aff_img, self.header_img = d, nii.affine, hdr
+                self.fname_img = os.path.basename(f)
+                self._im_img = None
+                self._im_msk = None
+                self.init_slider()
+                self.update_vis()
+            except Exception as e:
+                messagebox.showerror("Load Error", f"Failed to load image:\n{e}")
 
     def load_msk(self):
         f = filedialog.askopenfilename(title="Select NIfTI Mask", filetypes=[("NIfTI", "*.nii *.nii.gz")])
         if f:
-            self.path_msk.set(f)
-            nii = nib.load(f)
-            d = nii.get_fdata()
-            if d.ndim > 3 and d.shape[2] == 1 and d.shape[3] > 1:
-                d = np.squeeze(d, axis=2)
-            while d.ndim > 3:
-                d = d[..., 0]
-            if d.ndim == 2:
-                d = d[:, :, np.newaxis]
-            self.vol_msk, self.aff_msk, self.header_msk = d, nii.affine, nii.header
-            self.fname_msk = os.path.basename(f)
-            self._im_msk = None
-            self.update_vis()
+            try:
+                self.path_msk.set(f)
+                nii = nib.load(f)
+                d = normalize_preview_volume(nii.get_fdata(dtype=np.float32))
+                hdr = nii.header.copy() if (nii.header is not None and hasattr(nii.header, "copy")) else nii.header
+                self.vol_msk, self.aff_msk, self.header_msk = d, nii.affine, hdr
+                self.fname_msk = os.path.basename(f)
+                self._im_msk = None
+                self.update_vis()
+            except Exception as e:
+                messagebox.showerror("Load Error", f"Failed to load mask:\n{e}")
 
     def init_slider(self):
         if self.vol_img is not None and self.vol_img.ndim >= 3:
@@ -335,8 +346,10 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
 
     def trigger_action(self, axis):
         if self.mode.get() == "batch":
+            in_dir = self.path_batch_in.get().strip()
+            out_dir = self.path_out.get().strip()
             self._toggle_buttons("disabled")
-            threading.Thread(target=lambda: self.batch_worker(axis), daemon=True).start()
+            threading.Thread(target=self.batch_worker, args=(axis, in_dir, out_dir), daemon=True).start()
         else:
             self.single_transform(axis)
 
@@ -351,7 +364,7 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
         if target == "img":
             if self.vol_img is None:
                 return
-            if axis == 'rot':
+            if axis == "rot":
                 self.vol_img = np.rot90(self.vol_img, k=1, axes=(0, 1))
             else:
                 self.vol_img = np.flip(self.vol_img, axis=axis)
@@ -359,57 +372,72 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
         else:
             if self.vol_msk is None:
                 return
-            if axis == 'rot':
+            if axis == "rot":
                 self.vol_msk = np.rot90(self.vol_msk, k=1, axes=(0, 1))
             else:
                 self.vol_msk = np.flip(self.vol_msk, axis=axis)
             self._im_msk = None
         self.update_vis()
 
-    def batch_worker(self, axis):
-        in_dir = self.path_batch_in.get()
-        out_dir = self.path_out.get()
+    def batch_worker(self, axis, in_dir=None, out_dir=None):
+        if in_dir is None:
+            in_dir = self.path_batch_in.get().strip()
+        if out_dir is None:
+            out_dir = self.path_out.get().strip()
 
         if not in_dir or not out_dir:
-            messagebox.showerror("Missing Paths", "Select Input and Output folders for Batch mode.")
-            self._toggle_buttons("normal")
+            ui_call(self, lambda: messagebox.showerror("Missing Paths", "Select Input and Output folders for Batch mode."))
+            ui_call(self, lambda: self._toggle_buttons("normal"))
             return
 
-        os.makedirs(out_dir, exist_ok=True)
-        files = [f for f in os.listdir(in_dir) if f.lower().endswith(('.nii', '.nii.gz'))]
-        total_files = len(files)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+            files = sorted(
+                (f for f in os.listdir(in_dir) if f.lower().endswith((".nii", ".nii.gz"))),
+                key=natural_sort_key,
+            )
+            total_files = len(files)
 
-        if total_files == 0:
-            messagebox.showwarning("Empty", "No NIfTI files found in input folder.")
-            self._toggle_buttons("normal")
-            return
+            if total_files == 0:
+                ui_call(self, lambda: messagebox.showwarning("Empty", "No NIfTI files found in input folder."))
+                return
 
-        success_count = 0
-        for i, f in enumerate(files):
-            self.status_var.set(f"Processing ({i+1}/{total_files}): {f}")
-            try:
-                path = os.path.join(in_dir, f)
-                nii = nib.load(path)
-                data = nii.get_fdata()
-                affine = nii.affine
+            success_count = 0
+            for i, f in enumerate(files):
+                msg = f"Processing ({i + 1}/{total_files}): {f}"
+                ui_call(self, lambda m=msg: self.status_var.set(m))
+                try:
+                    path = os.path.join(in_dir, f)
+                    nii = nib.load(path)
+                    # Preserve original voxel dtype (lossless flip/rotate without float64 bloat)
+                    raw_data = np.asanyarray(nii.dataobj)
+                    if axis == "rot":
+                        transformed = np.ascontiguousarray(np.rot90(raw_data, k=1, axes=(0, 1)))
+                    else:
+                        transformed = np.ascontiguousarray(np.flip(raw_data, axis=axis))
 
-                if axis == 'rot':
-                    data = np.rot90(data, k=1, axes=(0, 1))
-                else:
-                    data = np.flip(data, axis=axis)
+                    hdr = nii.header.copy() if (nii.header is not None and hasattr(nii.header, "copy")) else None
+                    new_nii = nib.Nifti1Image(transformed, nii.affine, hdr)
+                    nib.save(new_nii, os.path.join(out_dir, get_out_name(f)))
+                    success_count += 1
+                except Exception as e:
+                    print(f"Error processing {f}: {e}")
 
-                new_nii = nib.Nifti1Image(data, affine, nii.header)
-                nib.save(new_nii, os.path.join(out_dir, get_out_name(f)))
-                success_count += 1
-            except Exception as e:
-                print(f"Error processing {f}: {e}")
+                prog = (i + 1) / total_files
+                ui_call(self, lambda p=prog: self.pbar.set(p))
 
-            prog = (i + 1) / total_files
-            self.pbar.set(prog)
-
-        self.status_var.set(f"Done. Processed {success_count}/{total_files}.")
-        self._toggle_buttons("normal")
-        messagebox.showinfo("Batch Complete", f"Successfully processed {success_count} files.\nSaved to: {out_dir}")
+            ui_call(self, lambda s=success_count, t=total_files: self.status_var.set(f"Done. Processed {s}/{t}."))
+            ui_call(
+                self,
+                lambda s=success_count, o=out_dir: messagebox.showinfo(
+                    "Batch Complete", f"Successfully processed {s} files.\nSaved to: {o}"
+                ),
+            )
+        except Exception as e:
+            err_msg = str(e)
+            ui_call(self, lambda m=err_msg: messagebox.showerror("Error", m))
+        finally:
+            ui_call(self, lambda: self._toggle_buttons("normal"))
 
     def update_vis(self, _=None):
         if self.vol_img is None or self.vol_img.ndim < 3:
@@ -460,14 +488,18 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
                     return
                 out_name = get_out_name(self.fname_img)
                 save_path = os.path.join(out_folder, out_name)
-                nib.save(nib.Nifti1Image(self.vol_img, self.aff_img, self.header_img), save_path)
+                arr = np.ascontiguousarray(self.vol_img)
+                hdr = build_nifti_header(self.header_img, arr.dtype)
+                nib.save(nib.Nifti1Image(arr, self.aff_img, hdr), save_path)
                 messagebox.showinfo("Saved Image", f"Saved successfully:\n{save_path}")
             else:
                 if self.vol_msk is None:
                     return
                 out_name = get_out_name(self.fname_msk)
                 save_path = os.path.join(out_folder, out_name)
-                nib.save(nib.Nifti1Image(self.vol_msk, self.aff_msk, self.header_msk), save_path)
+                arr = np.ascontiguousarray(self.vol_msk)
+                hdr = build_nifti_header(self.header_msk, arr.dtype)
+                nib.save(nib.Nifti1Image(arr, self.aff_msk, hdr), save_path)
                 messagebox.showinfo("Saved Mask", f"Saved successfully:\n{save_path}")
         except Exception as e:
             messagebox.showerror("Error", str(e))
@@ -475,8 +507,19 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
     def push_wb(self):
         if self.vol_img is None:
             return
-        self.controller.shared_vol = self.vol_img
+        self.controller.shared_vol = np.ascontiguousarray(self.vol_img)
         self.controller.shared_affine = self.aff_img
         self.controller.shared_header = self.header_img
         self.controller.shared_fname = self.fname_img
         messagebox.showinfo("Success", "Image successfully pushed to Workbench RAM.")
+
+    def destroy(self):
+        for timer_attr in ("_slider_timer", "_leave_timer"):
+            job = getattr(self, timer_attr, None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, timer_attr, None)
+        super().destroy()

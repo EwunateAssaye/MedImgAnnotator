@@ -75,30 +75,44 @@ class ThresholdingFrame(BaseNiftiTool):
         if self.vol_in is not None:
             self.apply_realtime_change()
 
+    def _parse_block_size(self):
+        bs = int(self.e_blk.get())
+        if bs % 2 == 0:
+            bs += 1
+        return max(3, bs)
+
+    def _apply_simple(self, arr):
+        mn = float(self.e_min.get())
+        mx = float(self.e_max.get())
+        if mn > mx:
+            mn, mx = mx, mn
+        mk = (arr >= mn) & (arr <= mx)
+        return mk.astype(np.uint8) if self.bin_var.get() else np.where(mk, arr, 0)
+
     def process_slice(self, slice_data):
         m = self.thresh_mode.get()
         if m == "simple":
             try:
-                mn = float(self.e_min.get())
-                mx = float(self.e_max.get())
-                mk = (slice_data >= mn) & (slice_data <= mx)
-                return (mk.astype(np.uint8) if self.bin_var.get() else np.where(mk, slice_data, 0))
+                return self._apply_simple(slice_data)
             except Exception:
                 return slice_data
-        elif m == "otsu":
+        if m == "otsu":
             try:
+                mn_val, mx_val = float(slice_data.min()), float(slice_data.max())
+                if mx_val == mn_val:
+                    return np.zeros(slice_data.shape, dtype=np.uint8)
                 thresh = threshold_otsu(slice_data)
                 return (slice_data > thresh).astype(np.uint8)
             except Exception:
                 return slice_data
-        elif m == "adaptive":
+        if m == "adaptive":
             try:
-                bs = int(self.e_blk.get())
-                if bs % 2 == 0:
-                    bs += 1
-                bs = max(3, bs)
-                mn_val, mx_val = slice_data.min(), slice_data.max()
-                d = (slice_data - mn_val) / (mx_val - mn_val) if mx_val != mn_val else slice_data
+                bs = self._parse_block_size()
+                f32 = np.asarray(slice_data, dtype=np.float32)
+                mn_val, mx_val = float(f32.min()), float(f32.max())
+                if mx_val == mn_val:
+                    return np.zeros(slice_data.shape, dtype=np.uint8)
+                d = (f32 - np.float32(mn_val)) * np.float32(1.0 / (mx_val - mn_val))
                 return (d > threshold_local(d, bs, offset=0.1)).astype(np.uint8)
             except Exception:
                 return slice_data
@@ -109,29 +123,40 @@ class ThresholdingFrame(BaseNiftiTool):
         m = self.thresh_mode.get()
         if m == "simple":
             try:
-                mn = float(self.e_min.get())
-                mx = float(self.e_max.get())
-                mk = (data >= mn) & (data <= mx)
-                return (mk.astype(np.uint8) if self.bin_var.get() else np.where(mk, data, 0)), affine
-            except:
+                return self._apply_simple(data), affine
+            except Exception:
                 return data, affine
-        elif m == "otsu":
+        if m == "otsu":
             try:
+                mn_val, mx_val = float(data.min()), float(data.max())
+                if mx_val == mn_val:
+                    return np.zeros(data.shape, dtype=np.uint8), affine
                 thresh = threshold_otsu(data)
                 return (data > thresh).astype(np.uint8), affine
-            except:
+            except Exception:
                 return data, affine
-        elif m == "adaptive":
+        if m == "adaptive":
             try:
-                bs = int(self.e_blk.get())
-                if bs % 2 == 0:
-                    bs += 1
-                out = np.zeros_like(data, dtype=np.uint8)
-                d = (data - data.min()) / (data.max() - data.min()) if data.max() != data.min() else data
-                for z in range(data.shape[2]):
-                    out[:, :, z] = (d[:, :, z] > threshold_local(d[:, :, z], bs, offset=0.1)).astype(np.uint8)
+                bs = self._parse_block_size()
+                f32 = np.asarray(data, dtype=np.float32)
+                mn_val, mx_val = float(f32.min()), float(f32.max())
+                out = np.zeros(data.shape, dtype=np.uint8)
+                if mx_val == mn_val:
+                    return out, affine
+                inv_span = np.float32(1.0 / (mx_val - mn_val))
+                mn_f = np.float32(mn_val)
+                if f32.ndim == 2:
+                    d2 = (f32 - mn_f) * inv_span
+                    out[:] = (d2 > threshold_local(d2, bs, offset=0.1)).astype(np.uint8)
+                    return out, affine
+                for z in range(f32.shape[2]):
+                    sl = f32[:, :, z]
+                    if float(sl.min()) == float(sl.max()):
+                        continue
+                    d_sl = (sl - mn_f) * inv_span
+                    out[:, :, z] = (d_sl > threshold_local(d_sl, bs, offset=0.1)).astype(np.uint8)
                 return out, affine
-            except:
+            except Exception:
                 return data, affine
 
         return data, affine

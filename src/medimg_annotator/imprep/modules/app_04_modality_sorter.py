@@ -1,6 +1,7 @@
 # imprep/modules/app_04_modality_sorter.py
 from medimg_annotator.imports import ctk, filedialog, messagebox, os, pd, re, shutil, threading, tk
 
+from medimg_annotator.imprep.base import ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
 
 class ModalitySorterFrame(ctk.CTkFrame):
@@ -79,75 +80,100 @@ class ModalitySorterFrame(ctk.CTkFrame):
             self.csv_file_var.set(f)
 
     def log(self, message):
-        self.log_box.insert("end", message + "\n")
-        self.log_box.see("end")
+        ui_call(self, lambda m=message: (self.log_box.insert("end", m + "\n"), self.log_box.see("end")))
 
     def sanitize_string(self, text):
         if pd.isna(text):
             return ""
-        return re.sub(r'[^a-z0-9]', '', str(text).lower())
+        return re.sub(r"[^a-z0-9]", "", str(text).lower())
 
     def start_sorting_thread(self):
-        if not self.input_folder_var.get() or not self.csv_file_var.get():
+        folder_path = self.input_folder_var.get().strip()
+        csv_path = self.csv_file_var.get().strip()
+        if not folder_path or not csv_path:
             messagebox.showwarning("Missing Input", "Please select both the folder to sort and the metadata file.")
             return
 
         self.btn_sort.configure(state="disabled", text="SORTING IN PROGRESS...")
-        threading.Thread(target=self.run_sorting, daemon=True).start()
+        threading.Thread(target=self.run_sorting, args=(folder_path, csv_path), daemon=True).start()
 
-    def run_sorting(self):
-        folder_path = self.input_folder_var.get()
-        csv_path = self.csv_file_var.get()
+    def run_sorting(self, folder_path=None, csv_path=None):
+        if folder_path is None:
+            folder_path = self.input_folder_var.get().strip()
+        if csv_path is None:
+            csv_path = self.csv_file_var.get().strip()
 
         try:
             self.log(f"Loading metadata from {os.path.basename(csv_path)}...")
-            if csv_path.endswith('.xlsx'):
+            if csv_path.lower().endswith((".xlsx", ".xls")):
                 df = pd.read_excel(csv_path)
             else:
                 df = pd.read_csv(csv_path)
 
             cols_lower = {str(c).lower().strip(): c for c in df.columns}
-            sub_col = cols_lower.get('subject id') or cols_lower.get('patientid') or cols_lower.get('id')
-            desc_col = cols_lower.get('series description') or cols_lower.get('description') or cols_lower.get('protocol')
-            mod_col = cols_lower.get('modality') or cols_lower.get('series modality')
+            sub_col = cols_lower.get("subject id") or cols_lower.get("patientid") or cols_lower.get("id")
+            desc_col = cols_lower.get("series description") or cols_lower.get("description") or cols_lower.get("protocol")
+            mod_col = cols_lower.get("modality") or cols_lower.get("series modality")
 
             if not sub_col or not desc_col or not mod_col:
-                self.log(f"Warning: Expected columns ('Subject ID', 'Series Description', 'Modality') not all identified. Available: {list(df.columns)}")
-                messagebox.showerror("Column Error", "Metadata table must contain Subject ID, Series Description, and Modality columns.")
+                self.log(
+                    f"Warning: Expected columns ('Subject ID', 'Series Description', 'Modality') not all identified. Available: {list(df.columns)}"
+                )
+                ui_call(
+                    self,
+                    lambda: messagebox.showerror(
+                        "Column Error", "Metadata table must contain Subject ID, Series Description, and Modality columns."
+                    ),
+                )
                 return
 
-            files_in_dir = [f for f in os.listdir(folder_path) if f.lower().endswith(('.nii', '.nii.gz'))]
+            files_in_dir = [f for f in os.listdir(folder_path) if f.lower().endswith((".nii", ".nii.gz"))]
             self.log(f"Found {len(files_in_dir)} NIfTI files in folder.")
 
+            # Precompute sanitized filenames once and remove moved files immediately (avoids O(R*F) re-regex & disk checks)
+            remaining = {fname: self.sanitize_string(fname) for fname in files_in_dir}
+            created_dirs = set()
             files_moved = 0
-            for _, row in df.iterrows():
-                subject_id = str(row[sub_col]).strip()
-                series_desc = str(row[desc_col]).strip()
-                modality = str(row[mod_col]).strip().upper()
 
-                clean_id = self.sanitize_string(subject_id)
-                clean_desc = self.sanitize_string(series_desc)
+            for _, row in df.iterrows():
+                if not remaining:
+                    break
+                clean_id = self.sanitize_string(row[sub_col])
+                clean_desc = self.sanitize_string(row[desc_col])
+                raw_mod = "" if pd.isna(row[mod_col]) else str(row[mod_col]).strip().upper()
+                modality = re.sub(r'[<>:"/\\|?*]+', "_", raw_mod).strip("._ ")
 
                 if not clean_id or not clean_desc or not modality or modality == "NAN":
                     continue
 
-                target_folder = os.path.join(folder_path, modality)
-                os.makedirs(target_folder, exist_ok=True)
+                matched = [fname for fname, c_fname in remaining.items() if clean_id in c_fname and clean_desc in c_fname]
+                if not matched:
+                    continue
 
-                for fname in files_in_dir:
-                    clean_fname = self.sanitize_string(fname)
-                    if clean_id in clean_fname and clean_desc in clean_fname:
-                        src = os.path.join(folder_path, fname)
-                        dst = os.path.join(target_folder, fname)
-                        if os.path.exists(src):
-                            shutil.move(src, dst)
-                            self.log(f"Moved: {fname} -> {modality}/")
-                            files_moved += 1
+                target_folder = os.path.join(folder_path, modality)
+                if target_folder not in created_dirs:
+                    os.makedirs(target_folder, exist_ok=True)
+                    created_dirs.add(target_folder)
+
+                for fname in matched:
+                    src = os.path.join(folder_path, fname)
+                    dst = os.path.join(target_folder, fname)
+                    if os.path.exists(src):
+                        shutil.move(src, dst)
+                        self.log(f"Moved: {fname} -> {modality}/")
+                        files_moved += 1
+                    remaining.pop(fname, None)
 
             self.log(f"Done. Successfully sorted {files_moved} files.")
-            messagebox.showinfo("Sorting Complete", f"Successfully sorted {files_moved} files into modality subfolders.")
+            ui_call(
+                self,
+                lambda n=files_moved: messagebox.showinfo(
+                    "Sorting Complete", f"Successfully sorted {n} files into modality subfolders."
+                ),
+            )
         except Exception as e:
-            self.log(f"Error: {e}")
-            messagebox.showerror("Error", str(e))
+            err_msg = str(e)
+            self.log(f"Error: {err_msg}")
+            ui_call(self, lambda m=err_msg: messagebox.showerror("Error", m))
         finally:
-            self.btn_sort.configure(state="normal", text="START MODALITY SORTING")
+            ui_call(self, lambda: self.btn_sort.configure(state="normal", text="START MODALITY SORTING"))

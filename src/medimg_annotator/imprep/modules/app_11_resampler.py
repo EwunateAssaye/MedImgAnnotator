@@ -51,10 +51,12 @@ class ResampleFrame(BaseNiftiTool):
             dx = float(self.vox_x.get())
             dy = float(self.vox_y.get())
             dz = float(self.vox_z.get())
+            if dx <= 0 or dy <= 0 or dz <= 0:
+                return data, affine
             order = int(self.order_var.get())
 
             img = nib.Nifti1Image(data, affine)
             res = nibabel_processing.resample_to_output(img, voxel_sizes=(dx, dy, dz), order=order)
             return res.get_fdata(dtype=np.float32), res.affine
-        except:
+        except Exception:
             return data, affine

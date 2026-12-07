@@ -44,30 +44,33 @@ class ImageEnhancerFrame(BaseNiftiTool):
         self.lbl_p.configure(text=f"Exponent / Factor (p): {val:.2f}")
         self.apply_realtime_change()
 
-    def process_slice(self, slice_data):
-        mn, mx = slice_data.min(), slice_data.max()
-        n = (slice_data - mn) / (mx - mn) if mx != mn else slice_data
+    def _enhance_array(self, arr):
+        d = np.array(arr, dtype=np.float32, copy=True)
+        mn, mx = float(d.min()), float(d.max())
+        span = mx - mn
+        if span <= 0.0:
+            return d
 
-        c_val = self.slider_c.get()
-        p_val = self.slider_p.get()
+        c_val = float(self.slider_c.get())
+        p_val = float(self.slider_p.get())
+        d -= np.float32(mn)
+        d *= np.float32(1.0 / span)
+        np.clip(d, np.float32(0.0), np.float32(1.0), out=d)
 
         if self.m.get() == "gamma":
-            e = c_val * np.power(np.clip(n, 0, 1), p_val)
+            np.power(d, np.float32(p_val), out=d)
+            d *= np.float32(c_val * span)
         else:
-            e = c_val * (np.log1p(p_val * np.clip(n, 0, 1)) / np.log1p(p_val))
+            p_safe = max(1e-6, p_val)
+            d *= np.float32(p_safe)
+            np.log1p(d, out=d)
+            d *= np.float32((c_val / float(np.log1p(p_safe))) * span)
 
-        return (e * (mx - mn) + mn)
+        d += np.float32(mn)
+        return d
+
+    def process_slice(self, slice_data):
+        return self._enhance_array(slice_data)
 
     def process_volume(self, data, affine):
-        mn, mx = data.min(), data.max()
-        n = (data - mn) / (mx - mn) if mx != mn else data
-
-        c_val = self.slider_c.get()
-        p_val = self.slider_p.get()
-
-        if self.m.get() == "gamma":
-            e = c_val * np.power(np.clip(n, 0, 1), p_val)
-        else:
-            e = c_val * (np.log1p(p_val * np.clip(n, 0, 1)) / np.log1p(p_val))
-
-        return (e * (mx - mn) + mn), affine
+        return self._enhance_array(data), affine

@@ -11,6 +11,7 @@ from medimg_annotator.imports import (
     nib,
     np,
     os,
+    re,
     threading,
     tk,
 )
@@ -19,7 +20,64 @@ from medimg_annotator.imprep.base_vis import ImPrepVisMixin
 from medimg_annotator.imprep.config import COLORS, FONTS
 from medimg_annotator.imprep.sidebar import ImPrepSidebar, get_out_name
 
-__all__ = ["get_out_name", "ImPrepSidebar", "BaseNiftiTool"]
+__all__ = [
+    "get_out_name",
+    "ImPrepSidebar",
+    "BaseNiftiTool",
+    "ui_call",
+    "build_nifti_header",
+    "natural_sort_key",
+    "normalize_preview_volume",
+]
+
+
+def ui_call(widget, fn):
+    """Execute a UI callback safely on the Tk main thread (runs inline if already on main thread)."""
+    if threading.current_thread() is threading.main_thread():
+        try:
+            fn()
+        except Exception:
+            pass
+        return
+    try:
+        if widget is not None and widget.winfo_exists():
+            widget.after(0, fn)
+    except Exception:
+        pass
+
+
+def natural_sort_key(name):
+    """Natural numeric sort key so slice_2 precedes slice_10."""
+    text = name.name.lower() if hasattr(name, "name") else str(name).lower()
+    return tuple((0, int(part)) if part.isdigit() else (1, part) for part in re.split(r"(\d+)", text))
+
+
+def normalize_preview_volume(data):
+    """Ensure preview arrays are 3D float32 without modifying valid 3D volumes unnecessarily."""
+    arr = np.asarray(data, dtype=np.float32)
+    if arr.ndim > 3 and arr.shape[2] == 1 and arr.shape[3] > 1:
+        arr = np.squeeze(arr, axis=2)
+    while arr.ndim > 3:
+        arr = arr[..., 0]
+    if arr.ndim == 2:
+        arr = arr[:, :, np.newaxis]
+    return arr
+
+
+def build_nifti_header(header, data_dtype):
+    """Clone a NIfTI header safely and sync its datatype/scaling to match processed output data."""
+    if header is None or not hasattr(header, "copy"):
+        return None
+    out_hdr = header.copy()
+    try:
+        out_hdr.set_data_dtype(data_dtype)
+    except Exception:
+        pass
+    try:
+        out_hdr.set_slope_inter(None, None)
+    except Exception:
+        pass
+    return out_hdr
 
 class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
     """
@@ -234,9 +292,9 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
 
     def _load_volume_into_preview(self, vol_data, affine, header, fname):
         """Populate preview state from workbench RAM or MedImgAnnotator."""
-        self.vol_in = vol_data
-        self.affine = affine
-        self.header = header
+        self.vol_in = normalize_preview_volume(vol_data)
+        self.affine = np.array(affine, dtype=np.float64, copy=True) if affine is not None else np.eye(4)
+        self.header = header.copy() if (header is not None and hasattr(header, "copy")) else header
         self.current_fname = fname
         self.vol_out = None
         self._im1 = None
@@ -334,60 +392,99 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
         """Override in subclasses for instant 2D slice preview; return None if unsupported."""
         return None
 
-    def run_logic(self):
-        threading.Thread(target=self._worker, daemon=True).start()
+    def _save_nifti(self, data, affine, header, save_path):
+        """Save processed NIfTI volume with a synchronized header matching data.dtype."""
+        out_hdr = build_nifti_header(header, data.dtype)
+        nib.save(nib.Nifti1Image(data, affine, out_hdr), save_path)
 
-    def _worker(self):
-        out_p = self.path_out.get()
+    def _process_batch_file(self, in_path, out_path):
+        """Load, transform, and save one NIfTI file during batch execution."""
+        nii = nib.load(in_path)
+        d, a = self.process_volume(nii.get_fdata(dtype=np.float32), nii.affine)
+        self._save_nifti(d, a, nii.header, out_path)
+
+    def run_logic(self):
+        out_p = self.path_out.get().strip()
+        mode = self.mode.get()
+        in_p = self.path_in.get().strip()
+        threading.Thread(target=self._worker, args=(out_p, mode, in_p), daemon=True).start()
+
+    def _worker(self, out_p=None, mode=None, in_p=None):
+        if out_p is None:
+            out_p = self.path_out.get().strip()
+        if mode is None:
+            mode = self.mode.get()
+        if in_p is None:
+            in_p = self.path_in.get().strip()
+
         if not out_p:
-            self.after(0, lambda: messagebox.showerror("Missing Output", "Please select an output directory."))
+            ui_call(self, lambda: messagebox.showerror("Missing Output", "Please select an output directory."))
             return
 
         os.makedirs(out_p, exist_ok=True)
-        self.after(0, lambda: self.btn_run.configure(state="disabled", text="PROCESSING..."))
+        ui_call(self, lambda: self.btn_run.configure(state="disabled", text="PROCESSING..."))
 
         try:
-            if self.mode.get() == "single":
+            if mode == "single":
                 if self.vol_in is None:
-                    self.after(0, lambda: messagebox.showwarning("No Input", "No input image loaded."))
+                    ui_call(self, lambda: messagebox.showwarning("No Input", "No input image loaded."))
                     return
                 d, a = self.process_volume(self.vol_in, self.affine)
                 self.vol_out = d
                 save_path = os.path.join(out_p, get_out_name(self.current_fname))
-                nib.save(nib.Nifti1Image(d, a, self.header), save_path)
-                self.after(0, self.update_vis)
-                self.after(
-                    0, lambda p=save_path: messagebox.showinfo("Completed", f"Processed file successfully saved to:\n{p}")
+                self._save_nifti(d, a, self.header, save_path)
+                ui_call(self, self.update_vis)
+                ui_call(
+                    self, lambda p=save_path: messagebox.showinfo("Completed", f"Processed file successfully saved to:\n{p}")
                 )
             else:
-                in_p = self.path_in.get()
                 if not in_p or not os.path.isdir(in_p):
-                    self.after(0, lambda: messagebox.showerror("Invalid Input", "Please select a valid input directory."))
+                    ui_call(self, lambda: messagebox.showerror("Invalid Input", "Please select a valid input directory."))
                     return
-                files = [f for f in os.listdir(in_p) if f.endswith((".nii", ".nii.gz"))]
+                files = sorted(
+                    (f for f in os.listdir(in_p) if f.lower().endswith((".nii", ".nii.gz"))),
+                    key=natural_sort_key,
+                )
                 if not files:
-                    self.after(
-                        0, lambda: messagebox.showwarning("Empty Folder", "No .nii or .nii.gz files found in input directory.")
+                    ui_call(
+                        self,
+                        lambda: messagebox.showwarning("Empty Folder", "No .nii or .nii.gz files found in input directory."),
                     )
                     return
 
                 count = 0
                 total_f = len(files)
                 for i, f in enumerate(files):
-                    self.after(0, lambda idx=i + 1, tot=total_f: self.btn_run.configure(text=f"PROCESSING ({idx}/{tot})..."))
+                    ui_call(
+                        self, lambda idx=i + 1, tot=total_f: self.btn_run.configure(text=f"PROCESSING ({idx}/{tot})...")
+                    )
                     try:
-                        nii = nib.load(os.path.join(in_p, f))
-                        d, a = self.process_volume(nii.get_fdata(dtype=np.float32), nii.affine)
-                        nib.save(nib.Nifti1Image(d, a, nii.header), os.path.join(out_p, get_out_name(f)))
+                        self._process_batch_file(
+                            os.path.join(in_p, f),
+                            os.path.join(out_p, get_out_name(f)),
+                        )
                         count += 1
                     except Exception as e:
                         print(f"Error processing {f}: {e}")
 
-                self.after(
-                    0, lambda c=count, t=total_f: messagebox.showinfo("Batch Complete", f"Successfully processed {c} / {t} files.")
+                ui_call(
+                    self, lambda c=count, t=total_f: messagebox.showinfo("Batch Complete", f"Successfully processed {c} / {t} files.")
                 )
         except Exception as err:
             err_msg = str(err)
-            self.after(0, lambda m=err_msg: messagebox.showerror("Processing Error", f"An unexpected error occurred:\n{m}"))
+            ui_call(self, lambda m=err_msg: messagebox.showerror("Processing Error", f"An unexpected error occurred:\n{m}"))
         finally:
-            self.after(0, lambda: self.btn_run.configure(state="normal", text="PROCESS & SAVE TO DISK"))
+            ui_call(self, lambda: self.btn_run.configure(state="normal", text="PROCESS & SAVE TO DISK"))
+
+    def destroy(self):
+        """Cancel pending debounced preview/slider/hover timers cleanly on widget teardown."""
+        self._preview_thread_id = getattr(self, "_preview_thread_id", 0) + 1
+        for timer_attr in ("_preview_timer", "_slider_timer", "_leave_timer"):
+            job = getattr(self, timer_attr, None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, timer_attr, None)
+        super().destroy()

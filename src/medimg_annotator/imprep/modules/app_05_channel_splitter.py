@@ -1,7 +1,7 @@
 # imprep/modules/app_05_channel_splitter.py
 from medimg_annotator.imports import ctk, messagebox, nib, np, os, threading
 
-from medimg_annotator.imprep.base import BaseNiftiTool, get_out_name
+from medimg_annotator.imprep.base import BaseNiftiTool, get_out_name, natural_sort_key, ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
 
 class ChannelSplitterFrame(BaseNiftiTool):
@@ -25,52 +25,74 @@ class ChannelSplitterFrame(BaseNiftiTool):
         ).pack(anchor="w")
 
     def run_logic(self):
-        threading.Thread(target=self._split, daemon=True).start()
+        out_folder = self.path_out.get().strip()
+        mode = self.mode.get()
+        in_path = self.path_in.get().strip()
+        threading.Thread(target=self._split, args=(out_folder, mode, in_path), daemon=True).start()
 
-    def _split(self):
-        out_folder = self.path_out.get()
+    def _split(self, out_folder=None, mode=None, in_path=None):
+        if out_folder is None:
+            out_folder = self.path_out.get().strip()
+        if mode is None:
+            mode = self.mode.get()
+        if in_path is None:
+            in_path = self.path_in.get().strip()
+
         if not out_folder:
-            messagebox.showerror("Missing Output", "Please specify an output folder.")
+            ui_call(self, lambda: messagebox.showerror("Missing Output", "Please specify an output folder."))
             return
 
         os.makedirs(out_folder, exist_ok=True)
-        self.btn_run.configure(state="disabled", text="SPLITTING...")
+        ui_call(self, lambda: self.btn_run.configure(state="disabled", text="SPLITTING..."))
 
         try:
-            if self.mode.get() == "single":
-                in_p = self.path_in.get()
-                if not in_p or not os.path.isfile(in_p):
-                    messagebox.showerror("Missing Input", "Please select a valid 4D NIfTI file.")
+            if mode == "single":
+                if not in_path or not os.path.isfile(in_path):
+                    ui_call(self, lambda: messagebox.showerror("Missing Input", "Please select a valid 4D NIfTI file."))
                     return
-                files = [in_p]
+                files = [in_path]
             else:
-                in_dir = self.path_in.get()
-                if not in_dir or not os.path.isdir(in_dir):
-                    messagebox.showerror("Missing Input", "Please select a valid input directory.")
+                if not in_path or not os.path.isdir(in_path):
+                    ui_call(self, lambda: messagebox.showerror("Missing Input", "Please select a valid input directory."))
                     return
-                files = [os.path.join(in_dir, f) for f in os.listdir(in_dir) if f.endswith(('.nii', '.nii.gz'))]
+                files = [
+                    os.path.join(in_path, f)
+                    for f in sorted(
+                        (fn for fn in os.listdir(in_path) if fn.lower().endswith((".nii", ".nii.gz"))),
+                        key=natural_sort_key,
+                    )
+                ]
 
             total_split = 0
             for f in files:
                 img = nib.load(f)
-                d = img.get_fdata(dtype=np.float32)
+                # Preserve original voxel dtype (lossless 4D channel split without float32 bloat)
+                d = np.asanyarray(img.dataobj)
                 if d.ndim == 4:
-                    base_name = get_out_name(os.path.basename(f)).replace('.nii.gz', '')
+                    base_name = get_out_name(os.path.basename(f))[:-7]
                     for c in range(d.shape[3]):
                         out_path = os.path.join(out_folder, f"{base_name}_c{c}.nii.gz")
+                        ch_data = np.ascontiguousarray(d[..., c])
                         h = img.header.copy() if img.header is not None else None
                         if h is not None:
-                            h.set_data_shape(d[..., c].shape)
-                        nib.save(nib.Nifti1Image(d[..., c], img.affine, h), out_path)
+                            h.set_data_shape(ch_data.shape)
+                            h.set_data_dtype(ch_data.dtype)
+                        nib.save(nib.Nifti1Image(ch_data, img.affine, h), out_path)
                         total_split += 1
                 else:
-                    # Already 3D, copy as is
                     out_path = os.path.join(out_folder, get_out_name(os.path.basename(f)))
-                    nib.save(nib.Nifti1Image(d, img.affine, img.header), out_path)
+                    h = img.header.copy() if img.header is not None else None
+                    nib.save(nib.Nifti1Image(d, img.affine, h), out_path)
                     total_split += 1
 
-            messagebox.showinfo("Done", f"Channel splitting completed.\nCreated {total_split} 3D volumes in:\n{out_folder}")
+            ui_call(
+                self,
+                lambda n=total_split, out=out_folder: messagebox.showinfo(
+                    "Done", f"Channel splitting completed.\nCreated {n} 3D volumes in:\n{out}"
+                ),
+            )
         except Exception as e:
-            messagebox.showerror("Error", str(e))
+            err_msg = str(e)
+            ui_call(self, lambda m=err_msg: messagebox.showerror("Error", m))
         finally:
-            self.btn_run.configure(state="normal", text="PROCESS & SAVE TO DISK")
+            ui_call(self, lambda: self.btn_run.configure(state="normal", text="PROCESS & SAVE TO DISK"))

@@ -13,7 +13,7 @@ from medimg_annotator.imports import (
     tk,
 )
 
-from medimg_annotator.imprep.base import BaseNiftiTool
+from medimg_annotator.imprep.base import BaseNiftiTool, natural_sort_key, ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
 
 class DatasetCuratorFrame(BaseNiftiTool):
@@ -88,7 +88,12 @@ class DatasetCuratorFrame(BaseNiftiTool):
         row.pack(fill="x", padx=10, pady=3)
         ctk.CTkLabel(row, text=label, width=100, anchor="w", font=FONTS["small"]).pack(side="left")
         ctk.CTkEntry(row, textvariable=var, font=FONTS["small"], height=28).pack(side="left", fill="x", expand=True, padx=4)
-        ctk.CTkButton(row, text="...", width=32, height=28, fg_color=COLORS["bg_panel"], hover_color=COLORS["accent"], command=lambda: var.set(filedialog.askdirectory())).pack(side="right")
+        def _browse():
+            res = filedialog.askdirectory()
+            if res:
+                var.set(res)
+
+        ctk.CTkButton(row, text="...", width=32, height=28, fg_color=COLORS["bg_panel"], hover_color=COLORS["accent"], command=_browse).pack(side="right")
 
     _ROLE_KEYWORDS = frozenset(
         {
@@ -147,8 +152,7 @@ class DatasetCuratorFrame(BaseNiftiTool):
 
     @staticmethod
     def _natural_sort_key(path_obj):
-        name = path_obj.name.lower() if hasattr(path_obj, "name") else str(path_obj).lower()
-        return tuple((0, int(part)) if part.isdigit() else (1, part) for part in re.split(r"(\d+)", name))
+        return natural_sort_key(path_obj)
 
     def _normalized_tokens(self, filename):
         stem = self._strip_nifti_stem(filename)
@@ -527,38 +531,51 @@ class DatasetCuratorFrame(BaseNiftiTool):
         return max_num + 1
 
     def run_curation(self):
-        img_dir = self.src_img.get()
-        msk_dir = self.src_msk.get()
-        out_dir = self.dst_root.get()
+        img_dir = self.src_img.get().strip()
+        msk_dir = self.src_msk.get().strip()
+        out_dir = self.dst_root.get().strip()
+        split_mode = self.split_var.get()
 
         if not (img_dir and msk_dir and out_dir):
             messagebox.showerror("Missing Paths", "Please select Input Images, Input Masks, and Destination Root folders.")
             return
 
         self.btn_run.configure(state="disabled", text="CURATING DATASET...")
-        threading.Thread(target=self._worker_curation, args=(img_dir, msk_dir, out_dir), daemon=True).start()
+        threading.Thread(target=self._worker_curation, args=(img_dir, msk_dir, out_dir, split_mode), daemon=True).start()
 
-    def _worker_curation(self, img_dir_str, msk_dir_str, out_dir_str):
+    def _worker_curation(self, img_dir_str, msk_dir_str, out_dir_str, split_mode=None):
         try:
             img_dir = Path(img_dir_str)
             msk_dir = Path(msk_dir_str)
             out_root = Path(out_dir_str)
-            split_mode = self.split_var.get()
+            if split_mode is None:
+                split_mode = self.split_var.get()
 
-            self.status_var.set("Scanning folders...")
-            images = sorted([p for p in img_dir.iterdir() if p.is_file() and (p.suffix.lower() == ".nii" or p.name.lower().endswith(".nii.gz"))])
-            masks = sorted([p for p in msk_dir.iterdir() if p.is_file() and (p.suffix.lower() == ".nii" or p.name.lower().endswith(".nii.gz"))])
+            ui_call(self, lambda: self.status_var.set("Scanning folders..."))
+            images = sorted(
+                (p for p in img_dir.iterdir() if p.is_file() and (p.suffix.lower() == ".nii" or p.name.lower().endswith(".nii.gz"))),
+                key=natural_sort_key,
+            )
+            masks = sorted(
+                (p for p in msk_dir.iterdir() if p.is_file() and (p.suffix.lower() == ".nii" or p.name.lower().endswith(".nii.gz"))),
+                key=natural_sort_key,
+            )
 
             if not images or not masks:
-                messagebox.showerror("Empty Folders", "Input folder(s) contain no valid NIfTI files.")
+                ui_call(self, lambda: messagebox.showerror("Empty Folders", "Input folder(s) contain no valid NIfTI files."))
                 return
 
-            self.status_var.set("Analyzing folder naming patterns & matching pairs...")
-            final_pairs = self.match_image_mask_pairs(images, masks, progress_cb=self.pbar.set)
+            ui_call(self, lambda: self.status_var.set("Analyzing folder naming patterns & matching pairs..."))
+            final_pairs = self.match_image_mask_pairs(
+                images, masks, progress_cb=lambda v: ui_call(self, lambda val=v: self.pbar.set(val))
+            )
 
             if not final_pairs:
-                self.status_var.set("No matching pairs found.")
-                messagebox.showwarning("No Matches", "No reliable image-mask pairs were found between the two folders.")
+                ui_call(self, lambda: self.status_var.set("No matching pairs found."))
+                ui_call(
+                    self,
+                    lambda: messagebox.showwarning("No Matches", "No reliable image-mask pairs were found between the two folders."),
+                )
                 return
 
             sub_img = "trainimg" if split_mode == "train" else "testimg"
@@ -571,10 +588,12 @@ class DatasetCuratorFrame(BaseNiftiTool):
             current_idx = self.get_next_index(dst_img_dir, "img")
             success_count = 0
             log_rows = []
+            total_pairs = len(final_pairs)
 
             for k, (img_path, mask_path) in enumerate(final_pairs):
-                self.status_var.set(f"Pairing ({k+1}/{len(final_pairs)}): {img_path.name}")
-                self.pbar.set((k + 1) / len(final_pairs))
+                msg = f"Pairing ({k + 1}/{total_pairs}): {img_path.name}"
+                prog = (k + 1) / total_pairs
+                ui_call(self, lambda m=msg, p=prog: (self.status_var.set(m), self.pbar.set(p)))
 
                 ext_img = ".nii.gz" if img_path.name.lower().endswith(".nii.gz") else ".nii"
                 ext_msk = ".nii.gz" if mask_path.name.lower().endswith(".nii.gz") else ".nii"
@@ -600,13 +619,17 @@ class DatasetCuratorFrame(BaseNiftiTool):
 
             skipped_img = len(images) - success_count
             skipped_msk = len(masks) - success_count
-            self.status_var.set("Curation complete.")
-            messagebox.showinfo(
-                "Curation Complete",
-                f"Successfully matched and curated: {success_count} pairs.\nUnmatched Images: {skipped_img}\nUnmatched Masks: {skipped_msk}\n\nLog saved to:\n{log_file}"
+            ui_call(self, lambda: self.status_var.set("Curation complete."))
+            ui_call(
+                self,
+                lambda sc=success_count, si=skipped_img, sm=skipped_msk, lf=log_file: messagebox.showinfo(
+                    "Curation Complete",
+                    f"Successfully matched and curated: {sc} pairs.\nUnmatched Images: {si}\nUnmatched Masks: {sm}\n\nLog saved to:\n{lf}",
+                ),
             )
         except Exception as e:
-            self.status_var.set(f"Error: {e}")
-            messagebox.showerror("Curation Error", str(e))
+            err_msg = str(e)
+            ui_call(self, lambda m=err_msg: self.status_var.set(f"Error: {m}"))
+            ui_call(self, lambda m=err_msg: messagebox.showerror("Curation Error", m))
         finally:
-            self.btn_run.configure(state="normal", text="START SMART CURATION")
+            ui_call(self, lambda: self.btn_run.configure(state="normal", text="START SMART CURATION"))
