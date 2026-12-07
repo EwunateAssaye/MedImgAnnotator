@@ -90,37 +90,70 @@ class DatasetCuratorFrame(BaseNiftiTool):
         ctk.CTkEntry(row, textvariable=var, font=FONTS["small"], height=28).pack(side="left", fill="x", expand=True, padx=4)
         ctk.CTkButton(row, text="...", width=32, height=28, fg_color=COLORS["bg_panel"], hover_color=COLORS["accent"], command=lambda: var.set(filedialog.askdirectory())).pack(side="right")
 
-    def get_numbers(self, filename):
-        name = filename.lower()
-        name = re.sub(r'_mask_from_rater\d+', '', name)
-        return tuple(int(n) for n in re.findall(r'\d+', name))
+    _ROLE_KEYWORDS = frozenset(
+        {
+            "volume",
+            "volumes",
+            "vol",
+            "vols",
+            "image",
+            "images",
+            "img",
+            "imgs",
+            "im",
+            "mask",
+            "masks",
+            "msk",
+            "msks",
+            "segmentation",
+            "segmentations",
+            "seg",
+            "segs",
+            "label",
+            "labels",
+            "lbl",
+            "lbls",
+            "lb",
+            "gt",
+            "ground",
+            "truth",
+        }
+    )
 
-    def clean_filename(self, filename):
+    @staticmethod
+    def _strip_nifti_stem(filename):
         name = filename.lower()
-        name = re.sub(r'_mask_from_rater\d+', '', name)
+        name = re.sub(r"_mask_from_rater\d+", "", name)
         while True:
-            if name.endswith('.nii.gz'):
+            if name.endswith(".nii.gz"):
                 name = name[:-7]
-            elif name.endswith('.nii'):
+            elif name.endswith(".nii"):
                 name = name[:-4]
-            elif name.endswith('.gz'):
+            elif name.endswith(".gz"):
                 name = name[:-3]
             else:
                 break
-        name = name.replace('.nii.gz', '').replace('.nii', '')
-        name_spaced = re.sub(r'[^a-z0-9]', ' ', name)
-        keywords = ["volume", "vol", "image", "img", "mask", "segmentation", "seg", "label", "gt", "ground", "truth"]
-        for k in keywords:
-            name_spaced = re.sub(rf'\b{k}\b', '', name_spaced)
-        return re.sub(r'\s+', '', name_spaced)
+        return name.replace(".nii.gz", "").replace(".nii", "")
+
+    def _normalized_tokens(self, filename):
+        stem = self._strip_nifti_stem(filename)
+        raw_tokens = re.findall(r"[a-z]+|\d+", stem)
+        cleaned = []
+        for tok in raw_tokens:
+            if tok in self._ROLE_KEYWORDS:
+                continue
+            cleaned.append(str(int(tok)) if tok.isdigit() else tok)
+        return cleaned
+
+    def get_numbers(self, filename):
+        stem = self._strip_nifti_stem(filename)
+        return tuple(int(n) for n in re.findall(r"\d+", stem))
+
+    def clean_filename(self, filename):
+        return "_".join(self._normalized_tokens(filename))
 
     def get_tokens(self, filename):
-        name = filename.lower()
-        name = re.sub(r'_mask_from_rater\d+', '', name)
-        name = name.replace('.nii.gz', '').replace('.nii', '')
-        keywords = {"volume", "vol", "image", "img", "mask", "segmentation", "seg", "label", "gt", "ground", "truth"}
-        tokens = set(re.findall(r'[a-z0-9]+', name))
-        return tokens - keywords
+        return set(self._normalized_tokens(filename))
 
     def calculate_similarity(self, str1, str2):
         c1 = self.clean_filename(str1)
@@ -186,8 +219,8 @@ class DatasetCuratorFrame(BaseNiftiTool):
             split_mode = self.split_var.get()
 
             self.status_var.set("Scanning folders...")
-            images = sorted([p for p in img_dir.iterdir() if p.is_file() and (p.suffix == ".nii" or p.name.lower().endswith(".nii.gz"))])
-            masks = sorted([p for p in msk_dir.iterdir() if p.is_file() and (p.suffix == ".nii" or p.name.lower().endswith(".nii.gz"))])
+            images = sorted([p for p in img_dir.iterdir() if p.is_file() and (p.suffix.lower() == ".nii" or p.name.lower().endswith(".nii.gz"))])
+            masks = sorted([p for p in msk_dir.iterdir() if p.is_file() and (p.suffix.lower() == ".nii" or p.name.lower().endswith(".nii.gz"))])
 
             if not images or not masks:
                 messagebox.showerror("Empty Folders", "Input folder(s) contain no valid NIfTI files.")
