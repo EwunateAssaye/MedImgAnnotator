@@ -2,7 +2,7 @@
 Multi-label selection, real-time physical volume statistics, active annotation timer, and CSV logging.
 """
 
-from medimg_annotator.imports import csv, ctk, datetime, messagebox, np, os, time, tk
+from medimg_annotator.imports import csv, ctk, datetime, messagebox, np, os, subprocess, sys, time, tk
 
 from medimg_annotator.core.config import LABEL_COLOR_MAP, Settings, default_color_name_for_label
 from medimg_annotator.core.geometry import get_voxel_spacing_mm
@@ -513,7 +513,12 @@ class StatsLoggerMixin:
             self.export_time_log_csv(show_msg=False)
         if os.path.exists(csv_path):
             try:
-                os.startfile(csv_path)
+                if hasattr(os, "startfile"):
+                    os.startfile(csv_path)
+                elif sys.platform == "darwin":
+                    subprocess.Popen(["open", csv_path])
+                else:
+                    subprocess.Popen(["xdg-open", csv_path])
             except Exception as e:
                 messagebox.showinfo(
                     "Open CSV", f"Could not launch default spreadsheet application: {e}\n\nFile is located at:\n{csv_path}"

@@ -258,33 +258,83 @@ class SegmentationMixin:
             else:
                 r = float(self.brush_size)
                 if is_3d_op:
-                    labeled_array, num_features = scipy_ndimage.label(self.mask_data > 0)
-                    if num_features == 0:
-                        return
                     x_min, x_max = max(0, int(cx - r)), min(self.mask_data.shape[0], int(cx + r + 1))
                     y_min, y_max = max(0, int(cy - r)), min(self.mask_data.shape[1], int(cy + r + 1))
                     z_min, z_max = max(0, int(cz - r)), min(self.mask_data.shape[2], int(cz + r + 1))
+                    local_mask = self.mask_data[x_min:x_max, y_min:y_max, z_min:z_max] > 0
+                    if not np.any(local_mask):
+                        return
                     gx, gy, gz = np.ogrid[x_min:x_max, y_min:y_max, z_min:z_max]
-                    dist_sq = (gx - cx) ** 2 + (gy - cy) ** 2 + (gz - cz) ** 2
-                    local_labels = labeled_array[x_min:x_max, y_min:y_max, z_min:z_max]
-                    intersecting = np.unique(local_labels[dist_sq <= r * r])
-                    labels_list = [lbl for lbl in intersecting if lbl != 0]
-                    if labels_list:
-                        self.mask_data[np.isin(labeled_array, labels_list)] = 0
-                else:
-                    _, slice_2d, u, v = _slice_pair_and_uv(None, self.mask_data, self.axis_index, cx, cy, cz)
-                    labeled_slice, num_features = scipy_ndimage.label(slice_2d > 0)
+                    sphere_hit = (gx - cx) ** 2 + (gy - cy) ** 2 + (gz - cz) ** 2 <= r * r
+                    if not np.any(local_mask & sphere_hit):
+                        return
+
+                    # Crop 3D connected-component labeling to the tight nonzero bounding box
+                    nz_z = np.flatnonzero(np.any(self.mask_data, axis=(0, 1)))
+                    if nz_z.size == 0:
+                        return
+                    bz0, bz1 = int(nz_z[0]), int(nz_z[-1]) + 1
+                    sub_z = self.mask_data[:, :, bz0:bz1]
+                    nz_x = np.flatnonzero(np.any(sub_z, axis=(1, 2)))
+                    nz_y = np.flatnonzero(np.any(sub_z, axis=(0, 2)))
+                    bx0, bx1 = int(nz_x[0]), int(nz_x[-1]) + 1
+                    by0, by1 = int(nz_y[0]), int(nz_y[-1]) + 1
+
+                    roi = self.mask_data[bx0:bx1, by0:by1, bz0:bz1]
+                    labeled_roi, num_features = scipy_ndimage.label(roi > 0)
                     if num_features == 0:
                         return
+
+                    lx0, lx1 = max(bx0, x_min) - bx0, min(bx1, x_max) - bx0
+                    ly0, ly1 = max(by0, y_min) - by0, min(by1, y_max) - by0
+                    lz0, lz1 = max(bz0, z_min) - bz0, min(bz1, z_max) - bz0
+                    if lx0 >= lx1 or ly0 >= ly1 or lz0 >= lz1:
+                        return
+                    sx0, sx1 = (lx0 + bx0) - x_min, (lx1 + bx0) - x_min
+                    sy0, sy1 = (ly0 + by0) - y_min, (ly1 + by0) - y_min
+                    sz0, sz1 = (lz0 + bz0) - z_min, (lz1 + bz0) - z_min
+
+                    local_labels = labeled_roi[lx0:lx1, ly0:ly1, lz0:lz1]
+                    hit_labels = local_labels[sphere_hit[sx0:sx1, sy0:sy1, sz0:sz1]]
+                    labels_list = np.unique(hit_labels[hit_labels != 0])
+                    if labels_list.size > 0:
+                        roi[np.isin(labeled_roi, labels_list)] = 0
+                else:
+                    _, slice_2d, u, v = _slice_pair_and_uv(None, self.mask_data, self.axis_index, cx, cy, cz)
                     u_min, u_max = max(0, int(u - r)), min(slice_2d.shape[0], int(u + r + 1))
                     v_min, v_max = max(0, int(v - r)), min(slice_2d.shape[1], int(v + r + 1))
+                    local_mask = slice_2d[u_min:u_max, v_min:v_max] > 0
+                    if not np.any(local_mask):
+                        return
                     gu, gv = np.ogrid[u_min:u_max, v_min:v_max]
-                    dist_sq = (gu - u) ** 2 + (gv - v) ** 2
-                    local_labels = labeled_slice[u_min:u_max, v_min:v_max]
-                    intersecting = np.unique(local_labels[dist_sq <= r * r])
-                    labels_list = [lbl for lbl in intersecting if lbl != 0]
-                    if labels_list:
-                        slice_2d[np.isin(labeled_slice, labels_list)] = 0
+                    circle_hit = (gu - u) ** 2 + (gv - v) ** 2 <= r * r
+                    if not np.any(local_mask & circle_hit):
+                        return
+
+                    nz_u = np.flatnonzero(np.any(slice_2d, axis=1))
+                    nz_v = np.flatnonzero(np.any(slice_2d, axis=0))
+                    if nz_u.size == 0 or nz_v.size == 0:
+                        return
+                    bu0, bu1 = int(nz_u[0]), int(nz_u[-1]) + 1
+                    bv0, bv1 = int(nz_v[0]), int(nz_v[-1]) + 1
+
+                    roi_2d = slice_2d[bu0:bu1, bv0:bv1]
+                    labeled_roi, num_features = scipy_ndimage.label(roi_2d > 0)
+                    if num_features == 0:
+                        return
+
+                    lu0, lu1 = max(bu0, u_min) - bu0, min(bu1, u_max) - bu0
+                    lv0, lv1 = max(bv0, v_min) - bv0, min(bv1, v_max) - bv0
+                    if lu0 >= lu1 or lv0 >= lv1:
+                        return
+                    su0, su1 = (lu0 + bu0) - u_min, (lu1 + bu0) - u_min
+                    sv0, sv1 = (lv0 + bv0) - v_min, (lv1 + bv0) - v_min
+
+                    local_labels = labeled_roi[lu0:lu1, lv0:lv1]
+                    hit_labels = local_labels[circle_hit[su0:su1, sv0:sv1]]
+                    labels_list = np.unique(hit_labels[hit_labels != 0])
+                    if labels_list.size > 0:
+                        roi_2d[np.isin(labeled_roi, labels_list)] = 0
 
             self.update_views_event()
         except Exception:

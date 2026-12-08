@@ -241,9 +241,13 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
             self.control_points = []
             self.update_overlays_only()
         else:
+            coords_3d = self.editor.get_3d_coords_from_screen((event.x, event.y), self) if self.editor else (None, None, None)
+            if coords_3d is None or coords_3d[0] is None:
+                self._last_brush_3d = None
+                return
             if self.editor:
                 self.editor.push_undo()
-            self._last_brush_3d = self.editor.get_3d_coords_from_screen((event.x, event.y), self)
+            self._last_brush_3d = coords_3d
             self.handle_interaction(event.x, event.y, is_drag=False)
             self.update_cursor_only()
 
@@ -299,7 +303,12 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
                 self.control_points = [(p[0] + dx, p[1] + dy) for p in self.control_points]
             if self.raw_points:
                 self.raw_points = [(p[0] + dx, p[1] + dy) for p in self.raw_points]
-            self.repaint()
+            if self._image_id is not None and self.current_image is not None and not getattr(self.editor, "obdet_active", False):
+                x, y, _, _ = self.get_draw_rect()
+                self.coords(self._image_id, x, y)
+                self.move("tool_overlay", dx, dy)
+            else:
+                self.repaint()
 
     def on_mouse_release_right(self, event):
         self.last_pan_pos = None

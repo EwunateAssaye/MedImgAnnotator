@@ -118,8 +118,12 @@ def burn_bounding_box_on_image(
             slice_raw = _extract_raw_slice(image_data, slice_idx, axis)
 
         s_orig_min, s_orig_max = float(np.min(slice_raw)), float(np.max(slice_raw))
-        if s_orig_max - s_orig_min > 1.0:
-            burned_val = s_orig_min + (slice_raw_burned.astype(np.float32) / 255.0) * (s_orig_max - s_orig_min)
+        value_span = s_orig_max - s_orig_min
+        is_float_vol = np.issubdtype(image_data.dtype, np.floating)
+        if (is_float_vol and value_span > 1e-12) or value_span > 1.0:
+            burned_val = s_orig_min + (slice_raw_burned.astype(np.float32) / 255.0) * value_span
+        elif is_float_vol:
+            burned_val = slice_raw_burned.astype(np.float32) / 255.0
         else:
             burned_val = slice_raw_burned
 

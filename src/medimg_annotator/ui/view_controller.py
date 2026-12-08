@@ -89,6 +89,7 @@ class ViewControllerMixin:
     def set_unsaved_status(self):
         self.has_unsaved_changes = True
         self._mask_labels_dirty = True
+        self._edit_generation = getattr(self, "_edit_generation", 0) + 1
         self.btn_quick_save.configure(text="Save (S)", fg_color="#c97116", text_color="white")
         if hasattr(self, "btn_save_drop"):
             self.btn_save_drop.configure(state="normal")
@@ -96,6 +97,7 @@ class ViewControllerMixin:
     def set_loaded_status(self):
         self.has_unsaved_changes = False
         self._mask_labels_dirty = True
+        self._edit_generation = getattr(self, "_edit_generation", 0) + 1
         self.btn_quick_save.configure(state="normal", text="Save (S)", fg_color="#4daafc", text_color="#222222")
         if hasattr(self, "btn_save_drop"):
             self.btn_save_drop.configure(state="normal")
@@ -178,7 +180,8 @@ class ViewControllerMixin:
 
         b = self.sb_brightness.get()
         c = self.sb_contrast.get() / 100.0
-        state_signature = (self.current_index, self.current_slice, self.axis_index, b, c)
+        img_token = (getattr(self, "_img_version", 0), id(self.img_data))
+        state_signature = (img_token, self.current_index, self.current_slice, self.axis_index, b, c)
 
         if not hasattr(self, "_cached_view_state") or self._cached_view_state != state_signature:
             src_data = self.img_data
@@ -190,9 +193,12 @@ class ViewControllerMixin:
                 slice_raw = src_data[self.current_slice, :, :]
 
             if c != 1.0 or b != 0:
-                lut = np.arange(256, dtype=np.float32) * c + b
-                lut_8 = np.clip(lut, 0, 255).astype(np.uint8)
-                adjusted = lut_8[slice_raw]
+                bc_key = (b, c)
+                if getattr(self, "_bc_lut_key", None) != bc_key:
+                    lut = np.arange(256, dtype=np.float32) * c + b
+                    self._bc_lut_8 = np.clip(lut, 0, 255).astype(np.uint8)
+                    self._bc_lut_key = bc_key
+                adjusted = self._bc_lut_8[slice_raw]
             else:
                 adjusted = slice_raw
 

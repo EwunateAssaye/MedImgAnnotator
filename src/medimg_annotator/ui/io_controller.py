@@ -139,29 +139,64 @@ class IOControllerMixin:
             mask_snap = np.copy(self.mask_data)
             affine_snap = np.copy(self.affine) if self.affine is not None else np.eye(4)
             header_snap = self._build_header_snapshot(mask_snap.dtype)
+            format_info_snap = (
+                dict(self.current_file_format_info)
+                if isinstance(self.current_file_format_info, dict)
+                else self.current_file_format_info
+            )
+
+            if not hasattr(self, "_save_lock"):
+                self._save_lock = threading.Lock()
+            save_seq = getattr(self, "_save_seq", 0) + 1
+            self._save_seq = save_seq
+            self._last_save_path = path
+            edit_gen = getattr(self, "_edit_generation", 0)
+
+            save_state = {"done": False, "skipped": False, "error": None}
 
             def _save_worker():
-                try:
-                    uio.write_universal_image(
-                        mask_snap,
-                        path,
-                        affine=affine_snap,
-                        header=header_snap,
-                        format_info=self.current_file_format_info,
-                    )
-                    self.after(0, self.set_saved_status)
+                with self._save_lock:
+                    if getattr(self, "_save_seq", save_seq) != save_seq and getattr(self, "_last_save_path", None) == path:
+                        save_state["skipped"] = True
+                        save_state["done"] = True
+                        return
                     try:
-                        self.after(0, lambda: self.export_time_log_csv(show_msg=False))
-                    except Exception:
-                        pass
-                except Exception as e:
-                    def _fail():
-                        self.btn_quick_save.configure(text="Save Failed", fg_color="#bf3434", text_color="white")
-                        messagebox.showerror("Save Error", f"Failed to save:\n{str(e)}")
+                        uio.write_universal_image(
+                            mask_snap,
+                            path,
+                            affine=affine_snap,
+                            header=header_snap,
+                            format_info=format_info_snap,
+                        )
+                    except Exception as e:
+                        save_state["error"] = e
+                    finally:
+                        save_state["done"] = True
 
-                    self.after(0, _fail)
+            def _poll_save():
+                try:
+                    if hasattr(self, "winfo_exists") and not self.winfo_exists():
+                        return
+                except Exception:
+                    return
+                if not save_state["done"]:
+                    self.after(25, _poll_save)
+                    return
+                if save_state["skipped"]:
+                    return
+                if save_state["error"] is not None:
+                    self.btn_quick_save.configure(text="Save Failed", fg_color="#bf3434", text_color="white")
+                    messagebox.showerror("Save Error", f"Failed to save:\n{str(save_state['error'])}")
+                    return
+                if getattr(self, "_edit_generation", 0) == edit_gen:
+                    self.set_saved_status()
+                try:
+                    self.export_time_log_csv(show_msg=False)
+                except Exception:
+                    pass
 
             threading.Thread(target=_save_worker, daemon=True).start()
+            self.after(25, _poll_save)
         else:
             base_path = (
                 self.mask_dir
@@ -455,6 +490,8 @@ class IOControllerMixin:
         if not self.file_list or self.current_index < 0:
             return
         self.undo_stack.clear()
+        if hasattr(self, "redo_stack"):
+            self.redo_stack.clear()
 
         self.sb_brightness.set(0)
         self.sb_contrast.set(100)
@@ -475,6 +512,7 @@ class IOControllerMixin:
                 self.img_data = np.clip((self.img_data_raw - _min) * scale8, 0, 255).astype(np.uint8)
             else:
                 self.img_data = np.zeros(self.img_data_raw.shape, dtype=np.uint8)
+            self._img_version = getattr(self, "_img_version", 0) + 1
 
             mask_loaded = False
             if getattr(self, "specific_mask_file", None) and os.path.exists(self.specific_mask_file):
@@ -611,11 +649,18 @@ class IOControllerMixin:
                     "Dimension Mismatch", f"Mask shape {vol_data.shape} does not match image shape {self.img_data.shape}."
                 )
                 return
-            self.mask_data = np.nan_to_num(vol_data, copy=False).round().astype(np.uint8)
+            if self.mask_data is not None and hasattr(self, "push_undo"):
+                self.push_undo(force_3d=True)
+            self.mask_data = self._coerce_mask_dtype(vol_data)
             self.set_unsaved_status()
             self.update_views()
             self.update_volume_stats()
             return
+
+        if hasattr(self, "undo_stack"):
+            self.undo_stack.clear()
+        if hasattr(self, "redo_stack"):
+            self.redo_stack.clear()
 
         self.img_data_raw = np.nan_to_num(np.asarray(vol_data, dtype=np.float32), copy=False)
         _min, _max = float(np.min(self.img_data_raw)), float(np.max(self.img_data_raw))
@@ -624,6 +669,7 @@ class IOControllerMixin:
             self.img_data = np.clip((self.img_data_raw - _min) * scale, 0, 255).astype(np.uint8)
         else:
             self.img_data = np.zeros(self.img_data_raw.shape, dtype=np.uint8)
+        self._img_version = getattr(self, "_img_version", 0) + 1
 
         self.affine = np.copy(affine) if affine is not None else np.eye(4)
         self.header = header

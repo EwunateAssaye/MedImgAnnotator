@@ -108,7 +108,11 @@ class CanvasOverlayMixin:
                     self._cached_img_pil = Image.fromarray(img_r)
                 return self._cached_img_pil
 
-            mask_u8 = (self._mask_slice > 0).astype(np.uint8)
+            mask_u8 = (
+                self._mask_slice
+                if self._mask_slice.dtype == np.uint8
+                else (self._mask_slice > 0).astype(np.uint8)
+            )
             bx, by, bw, bh = cv2.boundingRect(mask_u8)
             if bw <= 0 or bh <= 0:
                 if self._cached_img_pil is None:
@@ -119,18 +123,24 @@ class CanvasOverlayMixin:
                 self._cached_img_rgb = cv2.cvtColor(img_r, cv2.COLOR_GRAY2RGB)
             rgb = self._cached_img_rgb.copy()
 
-            if (w, h) == (src_w, src_h):
-                mask_r = self._mask_slice
-            else:
-                mask_r = cv2.resize(self._mask_slice, (w, h), interpolation=cv2.INTER_NEAREST)
-
             sx, sy = w / float(src_w), h / float(src_h)
             x0 = max(0, int(bx * sx) - 2)
             y0 = max(0, int(by * sy) - 2)
             x1 = min(w, int(np.ceil((bx + bw) * sx)) + 2)
             y1 = min(h, int(np.ceil((by + bh) * sy)) + 2)
 
-            sub_mask = mask_r[y0:y1, x0:x1]
+            if (w, h) == (src_w, src_h):
+                sub_mask = self._mask_slice[y0:y1, x0:x1]
+            elif (x1 - x0) * (y1 - y0) < (w * h) // 2:
+                src_x = np.minimum((np.arange(x0, x1, dtype=np.int64) * src_w) // w, src_w - 1)
+                src_y = np.minimum((np.arange(y0, y1, dtype=np.int64) * src_h) // h, src_h - 1)
+                sx0, sx1 = int(src_x[0]), int(src_x[-1]) + 1
+                sy0, sy1 = int(src_y[0]), int(src_y[-1]) + 1
+                roi_src = self._mask_slice[sy0:sy1, sx0:sx1]
+                sub_mask = roi_src[src_y - sy0][:, src_x - sx0]
+            else:
+                mask_r = cv2.resize(self._mask_slice, (w, h), interpolation=cv2.INTER_NEAREST)
+                sub_mask = mask_r[y0:y1, x0:x1]
             m_act = sub_mask > 0
             if np.any(m_act):
                 sub_img = img_r[y0:y1, x0:x1]

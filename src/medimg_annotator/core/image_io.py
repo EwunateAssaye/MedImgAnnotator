@@ -110,6 +110,8 @@ def _read_with_sitk(filepath, format_info):
     """Read medical image/volume via SimpleITK into canonical (H, W, D) float32 array."""
     sitk_img = sitk.ReadImage(filepath)
     arr = sitk.GetArrayFromImage(sitk_img)
+    format_info["original_shape"] = arr.shape
+    format_info["original_dtype"] = arr.dtype
     if arr.ndim == 2:
         data_raw = np.transpose(arr, (1, 0))[:, :, np.newaxis].astype(np.float32)
         format_info["is_2d"] = True
@@ -264,9 +266,20 @@ def read_universal_image(filepath):
         return _read_with_sitk(filepath, format_info)
 
     if fmt == "numpy":
-        arr = np.load(filepath)
-        if isinstance(arr, np.lib.npyio.NpzFile):
-            arr = arr[list(arr.keys())[0]]
+        loaded = np.load(filepath)
+        try:
+            if isinstance(loaded, np.lib.npyio.NpzFile):
+                keys = list(loaded.keys())
+                if not keys:
+                    raise ValueError(f"Empty NPZ archive: {filepath}")
+                arr = np.array(loaded[keys[0]])
+            else:
+                arr = loaded
+        finally:
+            if hasattr(loaded, "close"):
+                loaded.close()
+        format_info["original_shape"] = arr.shape
+        format_info["original_dtype"] = arr.dtype
         if arr.ndim == 2:
             data_raw = np.transpose(arr, (1, 0))[:, :, np.newaxis].astype(np.float32)
             format_info["is_2d"] = True
@@ -358,7 +371,12 @@ def write_universal_image(data, output_path, affine=None, header=None, format_in
         if data.ndim == 3 and data.shape[2] > 1:
             sitk_arr = np.transpose(data, (2, 0, 1))
         elif data.ndim == 3 and data.shape[2] == 1:
-            sitk_arr = data[:, :, 0]
+            if format_info and format_info.get("is_2d", False):
+                sitk_arr = np.transpose(data[:, :, 0], (1, 0))
+            elif format_info and format_info.get("original_shape") and len(format_info["original_shape"]) == 3:
+                sitk_arr = np.transpose(data, (2, 0, 1))
+            else:
+                sitk_arr = data[:, :, 0]
         else:
             sitk_arr = data
         sitk_img = sitk.GetImageFromArray(sitk_arr)
@@ -369,7 +387,8 @@ def write_universal_image(data, output_path, affine=None, header=None, format_in
         return output_path
 
     if lower.endswith(".npy"):
-        np.save(output_path, data)
+        save_arr = _untranspose_2d(data, format_info) if (format_info and format_info.get("is_2d", False)) else data
+        np.save(output_path, save_arr)
         return output_path
 
     if nib is not None:

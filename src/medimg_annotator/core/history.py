@@ -17,34 +17,51 @@ def _encode_state(mask_data, axis, slice_idx, force_3d):
     if not force_3d:
         slice_arr = _slice_view(mask_data, axis, slice_idx).copy()
         compressed = zlib.compress(slice_arr.tobytes(), level=1)
-        return ("2D", axis, slice_idx, compressed, slice_arr.shape)
+        return ("2D", axis, slice_idx, compressed, slice_arr.shape, slice_arr.dtype.str)
     compressed_mask = zlib.compress(mask_data.tobytes(), level=1)
-    return ("3D", compressed_mask, mask_data.shape)
+    return ("3D", compressed_mask, mask_data.shape, mask_data.dtype.str)
 
 def _restore_entry(mask_data, entry):
     """Decompress and apply an undo/redo snapshot entry, returning updated mask_data."""
     m_dtype = mask_data.dtype if mask_data is not None else np.uint8
 
     if entry[0] == "2D":
-        _, axis, s_idx, compressed, shape = entry
+        axis, s_idx, compressed, shape = entry[1], entry[2], entry[3], entry[4]
+        entry_dtype = np.dtype(entry[5]) if len(entry) >= 6 else m_dtype
         decompressed = zlib.decompress(compressed)
-        restored_slice = np.frombuffer(decompressed, dtype=m_dtype).reshape(shape)
+        restored_slice = np.frombuffer(decompressed, dtype=entry_dtype).reshape(shape)
         if mask_data is not None and axis < mask_data.ndim and s_idx < mask_data.shape[axis]:
-            _slice_view(mask_data, axis, s_idx)[...] = restored_slice
+            target_view = _slice_view(mask_data, axis, s_idx)
+            if target_view.shape == shape:
+                if restored_slice.dtype != mask_data.dtype:
+                    promoted = np.result_type(mask_data.dtype, restored_slice.dtype)
+                    if promoted != mask_data.dtype:
+                        mask_data = mask_data.astype(promoted)
+                        target_view = _slice_view(mask_data, axis, s_idx)
+                target_view[...] = restored_slice
         return mask_data
 
     if entry[0] == "3D":
-        _, compressed, shape = entry
+        compressed, shape = entry[1], entry[2]
+        entry_dtype = np.dtype(entry[3]) if len(entry) >= 4 else m_dtype
     else:
         # Backward compatibility with legacy tuple (compressed, shape)
         compressed, shape = entry
+        entry_dtype = m_dtype
     decompressed = zlib.decompress(compressed)
-    return np.frombuffer(decompressed, dtype=m_dtype).reshape(shape).copy()
+    return np.frombuffer(decompressed, dtype=entry_dtype).reshape(shape).copy()
 
 class HistoryMixin:
     """Mixin providing compressed 2D/3D Undo & Redo operations for NiftiMaskEditor."""
 
     MAX_HISTORY_DEPTH = 50
+
+    def clear_history(self):
+        """Clear both undo and redo history stacks safely."""
+        if hasattr(self, "undo_stack") and self.undo_stack is not None:
+            self.undo_stack.clear()
+        if hasattr(self, "redo_stack") and self.redo_stack is not None:
+            self.redo_stack.clear()
 
     def push_undo(self, force_3d=False):
         """Record current mask state on undo stack and clear redo stack."""
@@ -70,7 +87,7 @@ class HistoryMixin:
 
         if self.mask_data is not None:
             if entry[0] == "2D":
-                _, axis, s_idx, _, _ = entry
+                axis, s_idx = entry[1], entry[2]
                 if axis < self.mask_data.ndim and s_idx < self.mask_data.shape[axis]:
                     cur_entry = _encode_state(self.mask_data, axis, s_idx, force_3d=False)
                     target_stack.append(cur_entry)
