@@ -3,6 +3,7 @@ from medimg_annotator.imports import ctk, filedialog, messagebox, os, pd, re, sh
 
 from medimg_annotator.imprep.base import ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
+from medimg_annotator.imprep.nifti_metadata import copy_or_move_sidecar
 
 class ModalitySorterFrame(ctk.CTkFrame):
     def __init__(self, parent, title, controller):
@@ -160,7 +161,11 @@ class ModalitySorterFrame(ctk.CTkFrame):
                     dst = os.path.join(target_folder, fname)
                     if os.path.exists(src):
                         shutil.move(src, dst)
-                        self.log(f"Moved: {fname} -> {modality}/")
+                        moved_json = copy_or_move_sidecar(src, dst, move=True)
+                        if moved_json:
+                            self.log(f"Moved: {fname} (+ .json sidecar) -> {modality}/")
+                        else:
+                            self.log(f"Moved: {fname} -> {modality}/")
                         files_moved += 1
                     remaining.pop(fname, None)
 

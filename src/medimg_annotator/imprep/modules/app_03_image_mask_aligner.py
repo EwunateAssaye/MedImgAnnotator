@@ -20,6 +20,7 @@ from medimg_annotator.imprep.base import (
     normalize_preview_volume,
     ui_call,
 )
+from medimg_annotator.imprep.nifti_metadata import save_nifti_with_metadata
 
 class ImageMaskAlignerFrame(ctk.CTkFrame):
     def __init__(self, parent, title, controller):
@@ -416,9 +417,16 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
                     else:
                         transformed = np.ascontiguousarray(np.flip(raw_data, axis=axis))
 
-                    hdr = nii.header.copy() if (nii.header is not None and hasattr(nii.header, "copy")) else None
-                    new_nii = nib.Nifti1Image(transformed, nii.affine, hdr)
-                    nib.save(new_nii, os.path.join(out_dir, get_out_name(f)))
+                    save_nifti_with_metadata(
+                        transformed,
+                        nii.affine,
+                        nii.header,
+                        os.path.join(out_dir, get_out_name(f)),
+                        source_path=path,
+                        tool_name="3. Image-Mask Aligner",
+                        history_details={"Operation": "rot90" if axis == "rot" else f"flip_axis_{axis}"},
+                        target_dtype=nii.get_data_dtype(),
+                    )
                     success_count += 1
                 except Exception as e:
                     print(f"Error processing {f}: {e}")
@@ -489,8 +497,15 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
                 out_name = get_out_name(self.fname_img)
                 save_path = os.path.join(out_folder, out_name)
                 arr = np.ascontiguousarray(self.vol_img)
-                hdr = build_nifti_header(self.header_img, arr.dtype)
-                nib.save(nib.Nifti1Image(arr, self.aff_img, hdr), save_path)
+                src_p = self.path_img.get().strip()
+                save_nifti_with_metadata(
+                    arr,
+                    self.aff_img,
+                    self.header_img,
+                    save_path,
+                    source_path=src_p if (src_p and os.path.isfile(src_p)) else None,
+                    tool_name="3. Image-Mask Aligner",
+                )
                 messagebox.showinfo("Saved Image", f"Saved successfully:\n{save_path}")
             else:
                 if self.vol_msk is None:
@@ -498,8 +513,15 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
                 out_name = get_out_name(self.fname_msk)
                 save_path = os.path.join(out_folder, out_name)
                 arr = np.ascontiguousarray(self.vol_msk)
-                hdr = build_nifti_header(self.header_msk, arr.dtype)
-                nib.save(nib.Nifti1Image(arr, self.aff_msk, hdr), save_path)
+                src_p = self.path_msk.get().strip()
+                save_nifti_with_metadata(
+                    arr,
+                    self.aff_msk,
+                    self.header_msk,
+                    save_path,
+                    source_path=src_p if (src_p and os.path.isfile(src_p)) else None,
+                    tool_name="3. Image-Mask Aligner",
+                )
                 messagebox.showinfo("Saved Mask", f"Saved successfully:\n{save_path}")
         except Exception as e:
             messagebox.showerror("Error", str(e))

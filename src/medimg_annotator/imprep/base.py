@@ -18,6 +18,7 @@ from medimg_annotator.imports import (
 
 from medimg_annotator.imprep.base_vis import ImPrepVisMixin
 from medimg_annotator.imprep.config import COLORS, FONTS
+from medimg_annotator.imprep.nifti_metadata import save_nifti_with_metadata
 from medimg_annotator.imprep.sidebar import ImPrepSidebar, get_out_name
 
 __all__ = [
@@ -96,6 +97,8 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
         self.vol_out = None
         self.affine = None
         self.header = None
+        self.out_affine = None
+        self.out_header = None
         self.current_fname = "output.nii.gz"
 
         self._im1 = None
@@ -297,6 +300,8 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
         self.header = header.copy() if (header is not None and hasattr(header, "copy")) else header
         self.current_fname = fname
         self.vol_out = None
+        self.out_affine = None
+        self.out_header = None
         self._im1 = None
         self._im2 = None
         self.mode.set("single")
@@ -322,9 +327,15 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
         if target_vol is None:
             messagebox.showwarning("No Data", "No processed volume available to push to Workbench.")
             return
+        target_aff = self.out_affine if (self.vol_out is not None and self.out_affine is not None) else self.affine
+        target_hdr = (
+            self.out_header
+            if (self.vol_out is not None and self.out_header is not None)
+            else (self.header.copy() if (self.header is not None and hasattr(self.header, "copy")) else self.header)
+        )
         self.controller.shared_vol = target_vol
-        self.controller.shared_affine = self.affine
-        self.controller.shared_header = self.header
+        self.controller.shared_affine = target_aff
+        self.controller.shared_header = target_hdr
         self.controller.shared_fname = self.current_fname
         messagebox.showinfo("Success", f"Volume '{self.current_fname}' pushed to Workbench RAM.")
 
@@ -367,10 +378,16 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
         )
         as_mask = not ans
         if hasattr(editor, "set_external_volume"):
+            target_aff = self.out_affine if (self.vol_out is not None and self.out_affine is not None) else self.affine
+            target_hdr = (
+                self.out_header
+                if (self.vol_out is not None and self.out_header is not None)
+                else (self.header.copy() if (self.header is not None and hasattr(self.header, "copy")) else self.header)
+            )
             editor.set_external_volume(
                 target_vol,
-                self.affine if self.affine is not None else np.eye(4),
-                self.header,
+                target_aff if target_aff is not None else np.eye(4),
+                target_hdr,
                 self.current_fname,
                 as_mask=as_mask,
             )
@@ -392,16 +409,23 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
         """Override in subclasses for instant 2D slice preview; return None if unsupported."""
         return None
 
-    def _save_nifti(self, data, affine, header, save_path):
-        """Save processed NIfTI volume with a synchronized header matching data.dtype."""
-        out_hdr = build_nifti_header(header, data.dtype)
-        nib.save(nib.Nifti1Image(data, affine, out_hdr), save_path)
+    def _save_nifti(self, data, affine, header, save_path, source_path=None):
+        """Save processed NIfTI volume preserving header extensions, dtype sync, and companion .json sidecar."""
+        new_hdr, _ = save_nifti_with_metadata(
+            data,
+            affine,
+            header,
+            save_path,
+            source_path=source_path,
+            tool_name=self.title_text,
+        )
+        return new_hdr
 
     def _process_batch_file(self, in_path, out_path):
         """Load, transform, and save one NIfTI file during batch execution."""
         nii = nib.load(in_path)
         d, a = self.process_volume(nii.get_fdata(dtype=np.float32), nii.affine)
-        self._save_nifti(d, a, nii.header, out_path)
+        self._save_nifti(d, a, nii.header, out_path, source_path=in_path)
 
     def run_logic(self):
         out_p = self.path_out.get().strip()
@@ -431,8 +455,10 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
                     return
                 d, a = self.process_volume(self.vol_in, self.affine)
                 self.vol_out = d
+                self.out_affine = a
                 save_path = os.path.join(out_p, get_out_name(self.current_fname))
-                self._save_nifti(d, a, self.header, save_path)
+                src_in = in_p if (in_p and os.path.isfile(in_p)) else None
+                self.out_header = self._save_nifti(d, a, self.header, save_path, source_path=src_in)
                 ui_call(self, self.update_vis)
                 ui_call(
                     self, lambda p=save_path: messagebox.showinfo("Completed", f"Processed file successfully saved to:\n{p}")

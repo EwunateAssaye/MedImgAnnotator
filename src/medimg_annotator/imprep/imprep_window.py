@@ -22,6 +22,7 @@ from medimg_annotator.imprep.modules.app_13_edge_enhancer import EdgeEnhancerFra
 from medimg_annotator.imprep.modules.app_14_normalization import NormalizationFrame
 from medimg_annotator.imprep.modules.app_15_mask_extractor import MaskExtractorFrame
 from medimg_annotator.imprep.modules.app_16_dataset_curator import DatasetCuratorFrame
+from medimg_annotator.imprep.modules.app_17_header_inspector import HeaderInspectorFrame
 
 class ImPrepWindow(ctk.CTkToplevel):
     """Top-level Image Preprocessing Suite window linked to MedImgAnnotator."""
@@ -80,11 +81,14 @@ class ImPrepWindow(ctk.CTkToplevel):
             ("15. Mask Extractor", MaskExtractorFrame),
             ("16. Dataset Curator", DatasetCuratorFrame),
         ]
+        self.utility_tools = [
+            ("17. Header Inspector", HeaderInspectorFrame),
+        ]
 
         self.frames = {}
         self._current_frame = self.home_frame
 
-        for name, Cls in self.tool_list:
+        for name, Cls in (*self.tool_list, *self.utility_tools):
             self.sidebar.add_nav_button(name, command=lambda c=Cls, n=name: self.open_tool(c, n), key=name)
 
         self.sidebar.set_active("Dashboard")
@@ -121,7 +125,7 @@ class ImPrepWindow(ctk.CTkToplevel):
         cards_container.grid_columnconfigure((0, 1, 2, 3), weight=1)
 
         groups = [
-            ("Converters & IO", ["1. DICOM to NIfTI", "2. JPG/PNG to NIfTI", "4. Modality Sorter", "6. Compressor (.nii.gz)"]),
+            ("Converters & IO", ["1. DICOM to NIfTI", "2. JPG/PNG to NIfTI", "4. Modality Sorter", "6. Compressor (.nii.gz)", "17. Header Inspector"]),
             ("Geometry & Align", ["3. Image-Mask Aligner", "8. Affine Fixer (RAS)", "11. Resampler (Spacing)"]),
             ("Intensity & Quality", ["9. Intensity Processor", "12. Image Enhancer", "13. Edge Enhancer", "14. Normalization", "7. Bit Converter"]),
             ("Segmentation & Data", ["5. Channel Splitter", "10. Thresholding", "15. Mask Extractor", "16. Dataset Curator"]),
@@ -135,7 +139,7 @@ class ImPrepWindow(ctk.CTkToplevel):
             )
             for t_name in tools:
                 def make_cmd(target_name=t_name):
-                    for name, cls in self.tool_list:
+                    for name, cls in (*self.tool_list, *getattr(self, "utility_tools", [])):
                         if name == target_name:
                             self.open_tool(cls, name)
                             break

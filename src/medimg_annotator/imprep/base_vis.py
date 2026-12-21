@@ -169,6 +169,8 @@ class ImPrepVisMixin:
             self.affine = nii.affine
             self.header = nii.header.copy() if (nii.header is not None and hasattr(nii.header, "copy")) else nii.header
             self.vol_out = None
+            self.out_affine = None
+            self.out_header = None
             self._im1 = None
             self._im2 = None
             self.init_slider()
@@ -225,9 +227,22 @@ class ImPrepVisMixin:
 
         def worker(tid, vol_snap, aff_snap):
             try:
-                out_vol, _ = self.process_volume(vol_snap, aff_snap)
+                out_vol, out_aff = self.process_volume(vol_snap, aff_snap)
                 if getattr(self, "_preview_thread_id", 0) == tid:
                     self.vol_out = out_vol
+                    self.out_affine = out_aff
+                    if self.header is not None and isinstance(self.header, nib.Nifti1Header):
+                        hdr_copy = self.header.copy()
+                        try:
+                            hdr_copy.set_data_dtype(np.asarray(out_vol).dtype)
+                            if out_aff is not None and np.asarray(out_vol).ndim >= 3:
+                                zms = tuple(float(x) for x in np.linalg.norm(out_aff[:3, :3], axis=0))
+                                hdr_copy.set_zooms(zms)
+                                hdr_copy.set_sform(out_aff, code=1)
+                                hdr_copy.set_qform(out_aff, code=1)
+                        except Exception:
+                            pass
+                        self.out_header = hdr_copy
                     try:
                         if self.winfo_exists():
                             self.after_idle(self.update_vis)

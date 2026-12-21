@@ -16,6 +16,7 @@ from medimg_annotator.imprep.modules.app_13_edge_enhancer import EdgeEnhancerFra
 from medimg_annotator.imprep.modules.app_14_normalization import NormalizationFrame
 from medimg_annotator.imprep.modules.app_15_mask_extractor import MaskExtractorFrame
 from medimg_annotator.imprep.modules.app_16_dataset_curator import DatasetCuratorFrame
+from medimg_annotator.imprep.modules.app_17_header_inspector import HeaderInspectorFrame
 
 __all__ = [
     "DicomConverterFrame",
@@ -33,5 +34,6 @@ __all__ = [
     "EdgeEnhancerFrame",
     "NormalizationFrame",
     "MaskExtractorFrame",
-    "DatasetCuratorFrame"
+    "DatasetCuratorFrame",
+    "HeaderInspectorFrame",
 ]

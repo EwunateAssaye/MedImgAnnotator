@@ -15,6 +15,7 @@ from medimg_annotator.imports import (
 
 from medimg_annotator.imprep.base import BaseNiftiTool, natural_sort_key, ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
+from medimg_annotator.imprep.nifti_metadata import copy_or_move_sidecar
 
 class DatasetCuratorFrame(BaseNiftiTool):
     def __init__(self, parent, title, controller):
@@ -602,8 +603,12 @@ class DatasetCuratorFrame(BaseNiftiTool):
                 new_msk_name = self.zero_name("msk", current_idx, ext_msk)
 
                 try:
-                    shutil.copy2(img_path, dst_img_dir / new_img_name)
-                    shutil.copy2(mask_path, dst_msk_dir / new_msk_name)
+                    dst_img_file = dst_img_dir / new_img_name
+                    dst_msk_file = dst_msk_dir / new_msk_name
+                    shutil.copy2(img_path, dst_img_file)
+                    shutil.copy2(mask_path, dst_msk_file)
+                    copy_or_move_sidecar(str(img_path), str(dst_img_file), move=False)
+                    copy_or_move_sidecar(str(mask_path), str(dst_msk_file), move=False)
                     log_rows.append([img_path.name, mask_path.name, new_img_name, new_msk_name])
                     success_count += 1
                     current_idx += 1

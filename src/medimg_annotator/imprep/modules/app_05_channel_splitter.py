@@ -3,6 +3,7 @@ from medimg_annotator.imports import ctk, messagebox, nib, np, os, threading
 
 from medimg_annotator.imprep.base import BaseNiftiTool, get_out_name, natural_sort_key, ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
+from medimg_annotator.imprep.nifti_metadata import save_nifti_with_metadata
 
 class ChannelSplitterFrame(BaseNiftiTool):
     def __init__(self, parent, title, controller):
@@ -73,16 +74,28 @@ class ChannelSplitterFrame(BaseNiftiTool):
                     for c in range(d.shape[3]):
                         out_path = os.path.join(out_folder, f"{base_name}_c{c}.nii.gz")
                         ch_data = np.ascontiguousarray(d[..., c])
-                        h = img.header.copy() if img.header is not None else None
-                        if h is not None:
-                            h.set_data_shape(ch_data.shape)
-                            h.set_data_dtype(ch_data.dtype)
-                        nib.save(nib.Nifti1Image(ch_data, img.affine, h), out_path)
+                        save_nifti_with_metadata(
+                            ch_data,
+                            img.affine,
+                            img.header,
+                            out_path,
+                            source_path=f,
+                            tool_name="5. Channel Splitter",
+                            history_details={"ChannelIndex": c},
+                            target_dtype=img.get_data_dtype(),
+                        )
                         total_split += 1
                 else:
                     out_path = os.path.join(out_folder, get_out_name(os.path.basename(f)))
-                    h = img.header.copy() if img.header is not None else None
-                    nib.save(nib.Nifti1Image(d, img.affine, h), out_path)
+                    save_nifti_with_metadata(
+                        d,
+                        img.affine,
+                        img.header,
+                        out_path,
+                        source_path=f,
+                        tool_name="5. Channel Splitter",
+                        target_dtype=img.get_data_dtype(),
+                    )
                     total_split += 1
 
             ui_call(
