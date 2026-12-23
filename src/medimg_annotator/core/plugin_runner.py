@@ -1196,3 +1196,138 @@ def uninstall_plugin(target_path, plugin_dir):
 
     shutil.rmtree(plugin_root)
     return plugin_root
+
+
+# ------------------------------------------------------------------
+# Persistent Plugin Registry Cache (instant Plugin Manager open)
+# ------------------------------------------------------------------
+PLUGIN_CACHE_FILENAME = ".plugin_cache.json"
+
+
+def _plugin_cache_path(plugin_dir=None):
+    base = plugin_dir or get_plugin_dir()
+    return os.path.join(os.path.abspath(base), PLUGIN_CACHE_FILENAME)
+
+
+def read_plugin_cache_doc(plugin_dir=None):
+    """Read the persistent JSON cache document from `plugin_dir/.plugin_cache.json`."""
+    path = _plugin_cache_path(plugin_dir)
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_plugin_cache_section(plugin_dir, section_key, section_value):
+    """Atomically update one top-level section inside `plugin_dir/.plugin_cache.json`."""
+    base = os.path.abspath(plugin_dir or get_plugin_dir())
+    os.makedirs(base, exist_ok=True)
+    path = _plugin_cache_path(base)
+    doc = read_plugin_cache_doc(base)
+    doc[section_key] = section_value
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+
+def _entry_cache_key(full_path):
+    return os.path.normcase(os.path.abspath(full_path))
+
+
+def save_custom_plugins_cache(plugin_dir, entries):
+    """Persist scanned custom plugin entries (with mtime & venv flags) for instant reopening."""
+    payload = {}
+    for entry in entries or []:
+        fp = entry.get("full_path")
+        if not fp or not os.path.isfile(fp):
+            continue
+        try:
+            mtime = float(os.path.getmtime(fp))
+        except Exception:
+            mtime = 0.0
+        payload[_entry_cache_key(fp)] = {
+            "name": entry.get("name", os.path.basename(fp)),
+            "full_path": os.path.abspath(fp),
+            "rel_path": entry.get("rel_path", ""),
+            "plugin_root": entry.get("plugin_root", ""),
+            "is_py": bool(entry.get("is_py", False)),
+            "has_venv": bool(entry.get("has_venv", False)),
+            "deps": entry.get("deps") or {"pip_specs": []},
+            "missing": list(entry.get("missing") or []),
+            "mtime": mtime,
+        }
+    write_plugin_cache_section(plugin_dir, "custom_plugins", payload)
+
+
+def get_cached_custom_plugins(plugin_dir, skip_predicate=None):
+    """
+    Fast filesystem-only plugin listing matched against `.plugin_cache.json` (zero subprocesses).
+    Returns `(entries, uncached_entries)` where `entries` are ready to render immediately and
+    `uncached_entries` lists any newly added or modified plugins needing a dependency probe.
+    """
+    doc = read_plugin_cache_doc(plugin_dir)
+    cached_map = doc.get("custom_plugins") if isinstance(doc.get("custom_plugins"), dict) else {}
+    has_cache = "custom_plugins" in doc
+
+    runnables = scan_plugins(plugin_dir)
+    entries = []
+    uncached = []
+
+    for file_name, full_path, rel_path in runnables:
+        if skip_predicate and skip_predicate(full_path):
+            continue
+        is_py = full_path.lower().endswith(".py")
+        plugin_root = get_plugin_root_dir(full_path, plugin_dir=plugin_dir)
+        has_venv = has_plugin_venv(full_path, plugin_dir=plugin_dir) if is_py else False
+        try:
+            cur_mtime = float(os.path.getmtime(full_path))
+        except Exception:
+            cur_mtime = 0.0
+
+        rec = cached_map.get(_entry_cache_key(full_path))
+        if (
+            isinstance(rec, dict)
+            and abs(float(rec.get("mtime", -1.0)) - cur_mtime) < 1e-3
+            and bool(rec.get("has_venv", False)) == has_venv
+        ):
+            entries.append(
+                {
+                    "name": file_name,
+                    "full_path": full_path,
+                    "rel_path": rel_path,
+                    "plugin_root": plugin_root,
+                    "is_py": is_py,
+                    "has_venv": has_venv,
+                    "deps": rec.get("deps") or {"pip_specs": []},
+                    "missing": list(rec.get("missing") or []),
+                }
+            )
+        else:
+            deps = detect_plugin_dependencies(full_path, plugin_dir=plugin_dir) if is_py else {"pip_specs": []}
+            entry = {
+                "name": file_name,
+                "full_path": full_path,
+                "rel_path": rel_path,
+                "plugin_root": plugin_root,
+                "is_py": is_py,
+                "has_venv": has_venv,
+                "deps": deps,
+                "missing": [],
+            }
+            entries.append(entry)
+            if is_py and deps.get("pip_specs"):
+                uncached.append(entry)
+
+    return entries, uncached, has_cache

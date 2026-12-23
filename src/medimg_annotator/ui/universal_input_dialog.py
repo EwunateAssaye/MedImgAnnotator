@@ -44,10 +44,7 @@ class UniversalInputDialog(ctk.CTkToplevel):
         self.navigate_to(self.current_dir)
 
         self.protocol("WM_DELETE_WINDOW", self.cancel)
-        self.transient(parent)
         self.lift()
-        self.attributes("-topmost", True)
-        self.after(300, lambda: self.attributes("-topmost", False))
         self.grab_set()
         self.focus_force()
 

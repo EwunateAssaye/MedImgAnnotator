@@ -2,7 +2,8 @@
 Matplotlib dual-slice preview, slider hover tracking, and live 2D/3D debouncing for ImPrep tools.
 """
 
-from medimg_annotator.imports import ctk, messagebox, nib, np, threading
+from medimg_annotator import imports as _imp
+from medimg_annotator.imports import ctk, messagebox, np, threading
 
 from medimg_annotator.imprep.config import COLORS
 
@@ -157,8 +158,8 @@ class ImPrepVisMixin:
     def load_preview(self, path):
         """Load a single NIfTI volume from disk as float32 and start interactive preview."""
         try:
-            nii = nib.load(path)
-            d = nii.get_fdata(dtype=np.float32)
+            nii = _imp.nib.load(path)
+            d = np.nan_to_num(nii.get_fdata(dtype=np.float32), copy=False, nan=0.0, posinf=0.0, neginf=0.0)
             if d.ndim > 3 and d.shape[2] == 1 and d.shape[3] > 1:
                 d = np.squeeze(d, axis=2)
             while d.ndim > 3:
@@ -231,7 +232,7 @@ class ImPrepVisMixin:
                 if getattr(self, "_preview_thread_id", 0) == tid:
                     self.vol_out = out_vol
                     self.out_affine = out_aff
-                    if self.header is not None and isinstance(self.header, nib.Nifti1Header):
+                    if self.header is not None and isinstance(self.header, _imp.nib.Nifti1Header):
                         hdr_copy = self.header.copy()
                         try:
                             hdr_copy.set_data_dtype(np.asarray(out_vol).dtype)

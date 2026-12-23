@@ -1,5 +1,6 @@
 # imprep/modules/app_13_edge_enhancer.py
-from medimg_annotator.imports import ctk, skimage_feature as feature, np
+from medimg_annotator import imports as _imp
+from medimg_annotator.imports import ctk, np
 from medimg_annotator.imprep.base import BaseNiftiTool
 from medimg_annotator.imprep.config import FONTS
 
@@ -49,7 +50,7 @@ class EdgeEnhancerFrame(BaseNiftiTool):
         d *= np.float32(1.0 / span)
         sig = float(self.slider_s.get())
         alpha = np.float32(self.slider_a.get())
-        edge = feature.canny(d, sigma=sig)
+        edge = _imp.skimage_feature.canny(d, sigma=sig)
         if alpha != 0.0:
             d[edge] += alpha
         d *= np.float32(span)
@@ -69,8 +70,9 @@ class EdgeEnhancerFrame(BaseNiftiTool):
         sig = float(self.slider_s.get())
         alpha = np.float32(self.slider_a.get())
         if alpha != 0.0:
+            feature = _imp.skimage_feature
             if d.ndim == 2:
-                edge = feature.canny(d, sigma=sig)
+                edge = _imp.skimage_feature.canny(d, sigma=sig)
                 d[edge] += alpha
             else:
                 for z in range(d.shape[2]):

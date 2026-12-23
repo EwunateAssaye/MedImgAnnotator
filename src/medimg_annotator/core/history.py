@@ -13,12 +13,13 @@ def _slice_view(mask_data, axis, slice_idx):
     return mask_data[slice_idx, :, :]
 
 def _encode_state(mask_data, axis, slice_idx, force_3d):
-    """Capture a compressed 2D slice delta or full 3D mask snapshot."""
+    """Capture a compressed 2D slice delta or full 3D mask snapshot without redundant copies."""
     if not force_3d:
-        slice_arr = _slice_view(mask_data, axis, slice_idx).copy()
-        compressed = zlib.compress(slice_arr.tobytes(), level=1)
+        slice_arr = np.ascontiguousarray(_slice_view(mask_data, axis, slice_idx))
+        compressed = zlib.compress(memoryview(slice_arr), level=1)
         return ("2D", axis, slice_idx, compressed, slice_arr.shape, slice_arr.dtype.str)
-    compressed_mask = zlib.compress(mask_data.tobytes(), level=1)
+    buf = mask_data if mask_data.flags["C_CONTIGUOUS"] else np.ascontiguousarray(mask_data)
+    compressed_mask = zlib.compress(memoryview(buf), level=1)
     return ("3D", compressed_mask, mask_data.shape, mask_data.dtype.str)
 
 def _restore_entry(mask_data, entry):

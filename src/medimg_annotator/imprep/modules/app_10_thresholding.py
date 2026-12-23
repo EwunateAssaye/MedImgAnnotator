@@ -1,5 +1,6 @@
 # imprep/modules/app_10_thresholding.py
-from medimg_annotator.imports import ctk, np, threshold_local, threshold_otsu, tk
+from medimg_annotator import imports as _imp
+from medimg_annotator.imports import ctk, np, tk
 from medimg_annotator.imprep.base import BaseNiftiTool
 from medimg_annotator.imprep.config import COLORS, FONTS
 
@@ -101,7 +102,7 @@ class ThresholdingFrame(BaseNiftiTool):
                 mn_val, mx_val = float(slice_data.min()), float(slice_data.max())
                 if mx_val == mn_val:
                     return np.zeros(slice_data.shape, dtype=np.uint8)
-                thresh = threshold_otsu(slice_data)
+                thresh = _imp.threshold_otsu(slice_data)
                 return (slice_data > thresh).astype(np.uint8)
             except Exception:
                 return slice_data
@@ -113,7 +114,7 @@ class ThresholdingFrame(BaseNiftiTool):
                 if mx_val == mn_val:
                     return np.zeros(slice_data.shape, dtype=np.uint8)
                 d = (f32 - np.float32(mn_val)) * np.float32(1.0 / (mx_val - mn_val))
-                return (d > threshold_local(d, bs, offset=0.1)).astype(np.uint8)
+                return (d > _imp.threshold_local(d, bs, offset=0.1)).astype(np.uint8)
             except Exception:
                 return slice_data
 
@@ -131,7 +132,7 @@ class ThresholdingFrame(BaseNiftiTool):
                 mn_val, mx_val = float(data.min()), float(data.max())
                 if mx_val == mn_val:
                     return np.zeros(data.shape, dtype=np.uint8), affine
-                thresh = threshold_otsu(data)
+                thresh = _imp.threshold_otsu(data)
                 return (data > thresh).astype(np.uint8), affine
             except Exception:
                 return data, affine
@@ -145,6 +146,7 @@ class ThresholdingFrame(BaseNiftiTool):
                     return out, affine
                 inv_span = np.float32(1.0 / (mx_val - mn_val))
                 mn_f = np.float32(mn_val)
+                threshold_local = _imp.threshold_local
                 if f32.ndim == 2:
                     d2 = (f32 - mn_f) * inv_span
                     out[:] = (d2 > threshold_local(d2, bs, offset=0.1)).astype(np.uint8)

@@ -5,9 +5,7 @@ Main workstation window (`NiftiMaskEditor`) composing modular core and UI mixins
 from medimg_annotator.imports import ctk, getpass, os, time
 
 from medimg_annotator.core.config import (
-    DEFAULT_LABEL_COLORS,
     LABEL_COLOR_MAP,
-    Settings,
     default_color_name_for_label,
 )
 from medimg_annotator.core.history import HistoryMixin
@@ -122,13 +120,19 @@ class NiftiMaskEditor(
         self.load_existing_active_times_from_csv()
 
     def on_closing(self):
-        """Export active annotation times before closing the application window."""
+        """Wait briefly for in-flight saves and export active annotation times before closing."""
         try:
             if getattr(self, "_active_timer_job", None) is not None:
                 self.after_cancel(self._active_timer_job)
                 self._active_timer_job = None
         except Exception:
             pass
+        for t in list(getattr(self, "_active_save_threads", None) or ()):
+            try:
+                if t.is_alive():
+                    t.join(timeout=5.0)
+            except Exception:
+                pass
         try:
             self.export_time_log_csv(show_msg=False)
         except Exception:
@@ -145,4 +149,19 @@ class NiftiMaskEditor(
                 except Exception:
                     pass
                 setattr(self, job_attr, None)
+        poll_jobs = getattr(self, "_save_poll_jobs", None)
+        if poll_jobs:
+            for job in list(poll_jobs):
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+            poll_jobs.clear()
+        ts_dlg = getattr(self, "totalseg_dialog", None)
+        if ts_dlg is not None and getattr(ts_dlg, "_poll_job", None) is not None:
+            try:
+                ts_dlg.after_cancel(ts_dlg._poll_job)
+                ts_dlg._poll_job = None
+            except Exception:
+                pass
         super().destroy()

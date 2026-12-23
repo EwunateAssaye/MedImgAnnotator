@@ -2,12 +2,12 @@
 Input/output workflows: universal file/folder loading, 3-tier pairing, saving, and ImPrep bridge.
 """
 
+from medimg_annotator import imports as _imp
 from medimg_annotator.imports import (
     difflib,
     filedialog,
     Image,
     messagebox,
-    nib,
     np,
     os,
     re,
@@ -109,7 +109,10 @@ class IOControllerMixin:
 
     def _build_header_snapshot(self, mask_dtype):
         """Clone NIfTI header safely for saving mask arrays."""
-        header_snap = self.header.copy() if (self.header is not None and hasattr(self.header, "copy")) else nib.Nifti1Header()
+        if self.header is not None and hasattr(self.header, "copy"):
+            header_snap = self.header.copy()
+        else:
+            header_snap = _imp.nib.Nifti1Header() if _imp.nib is not None else uio.SyntheticHeader()
         if hasattr(header_snap, "set_data_dtype"):
             header_snap.set_data_dtype(mask_dtype)
         try:
@@ -147,40 +150,58 @@ class IOControllerMixin:
 
             if not hasattr(self, "_save_lock"):
                 self._save_lock = threading.Lock()
+            if not hasattr(self, "_save_poll_jobs") or self._save_poll_jobs is None:
+                self._save_poll_jobs = set()
+            if not hasattr(self, "_active_save_threads") or self._active_save_threads is None:
+                self._active_save_threads = []
             save_seq = getattr(self, "_save_seq", 0) + 1
             self._save_seq = save_seq
             self._last_save_path = path
             edit_gen = getattr(self, "_edit_generation", 0)
 
             save_state = {"done": False, "skipped": False, "error": None}
+            payload = {"mask": mask_snap, "affine": affine_snap, "header": header_snap, "fmt": format_info_snap}
 
             def _save_worker():
-                with self._save_lock:
-                    if getattr(self, "_save_seq", save_seq) != save_seq and getattr(self, "_last_save_path", None) == path:
-                        save_state["skipped"] = True
-                        save_state["done"] = True
-                        return
-                    try:
-                        uio.write_universal_image(
-                            mask_snap,
-                            path,
-                            affine=affine_snap,
-                            header=header_snap,
-                            format_info=format_info_snap,
-                        )
-                    except Exception as e:
-                        save_state["error"] = e
-                    finally:
-                        save_state["done"] = True
+                try:
+                    with self._save_lock:
+                        if getattr(self, "_save_seq", save_seq) != save_seq and getattr(self, "_last_save_path", None) == path:
+                            save_state["skipped"] = True
+                            return
+                        try:
+                            uio.write_universal_image(
+                                payload["mask"],
+                                path,
+                                affine=payload["affine"],
+                                header=payload["header"],
+                                format_info=payload["fmt"],
+                            )
+                        except Exception as e:
+                            save_state["error"] = e
+                finally:
+                    # Release 40+ MB mask snapshot immediately once disk write completes
+                    payload.clear()
+                    save_state["done"] = True
+
+            poll_holder = {"job": None}
 
             def _poll_save():
+                job = poll_holder["job"]
+                poll_holder["job"] = None
+                if job is not None and hasattr(self, "_save_poll_jobs"):
+                    self._save_poll_jobs.discard(job)
                 try:
                     if hasattr(self, "winfo_exists") and not self.winfo_exists():
                         return
                 except Exception:
                     return
                 if not save_state["done"]:
-                    self.after(25, _poll_save)
+                    try:
+                        nxt = self.after(25, _poll_save)
+                        poll_holder["job"] = nxt
+                        self._save_poll_jobs.add(nxt)
+                    except Exception:
+                        pass
                     return
                 if save_state["skipped"]:
                     return
@@ -195,8 +216,17 @@ class IOControllerMixin:
                 except Exception:
                     pass
 
-            threading.Thread(target=_save_worker, daemon=True).start()
-            self.after(25, _poll_save)
+            # Prune finished threads before spawning a new one
+            self._active_save_threads = [t for t in self._active_save_threads if t.is_alive()]
+            worker_thread = threading.Thread(target=_save_worker, daemon=True)
+            self._active_save_threads.append(worker_thread)
+            worker_thread.start()
+            try:
+                first_job = self.after(25, _poll_save)
+                poll_holder["job"] = first_job
+                self._save_poll_jobs.add(first_job)
+            except Exception:
+                pass
         else:
             base_path = (
                 self.mask_dir
@@ -478,12 +508,88 @@ class IOControllerMixin:
             messagebox.showwarning("Not Found", f"Could not find match for:\n'{query}'")
 
     @staticmethod
+    def _normalize_volume_to_uint8(raw_vol):
+        """
+        Normalize a 2D/3D volume into `uint8` [0, 255] in small cache-friendly chunks,
+        avoiding multi-hundred-MB temporary float32/float64 full-volume allocations.
+        """
+        out = np.empty(raw_vol.shape, dtype=np.uint8)
+        if raw_vol.size == 0:
+            return out
+        _min, _max = float(np.min(raw_vol)), float(np.max(raw_vol))
+        span = _max - _min
+        if not np.isfinite(span) or span <= 1e-12:
+            out.fill(0)
+            return out
+        n0 = raw_vol.shape[0]
+        step = max(1, min(16, n0))
+        if span > 1e30 or abs(_min) > 1e30 or abs(_max) > 1e30:
+            # Float64 fallback prevents float32 subtraction overflow on extreme finite dynamic ranges
+            scale64 = 255.0 / span
+            buf64 = np.empty((step,) + raw_vol.shape[1:], dtype=np.float64)
+            for i in range(0, n0, step):
+                sl = raw_vol[i : i + step]
+                n = sl.shape[0]
+                b = buf64[:n]
+                np.copyto(b, sl)
+                np.subtract(b, _min, out=b)
+                np.multiply(b, scale64, out=b)
+                np.clip(b, 0.0, 255.0, out=b)
+                out[i : i + n] = b
+            return out
+        scale = np.float32(255.0 / span)
+        mn_f = np.float32(_min)
+        buf = np.empty((step,) + raw_vol.shape[1:], dtype=np.float32)
+        for i in range(0, n0, step):
+            sl = raw_vol[i : i + step]
+            n = sl.shape[0]
+            b = buf[:n]
+            np.subtract(sl, mn_f, out=b)
+            np.multiply(b, scale, out=b)
+            np.clip(b, 0.0, 255.0, out=b)
+            out[i : i + n] = b
+        return out
+
+    @staticmethod
     def _coerce_mask_dtype(data_mask):
-        """Normalize loaded mask values to uint8 or uint16."""
-        cleaned = np.nan_to_num(data_mask, copy=False)
-        max_label = int(np.max(cleaned)) if np.any(cleaned) else 0
-        dtype = np.uint16 if max_label > 255 else np.uint8
-        return np.round(cleaned).astype(dtype)
+        """Normalize loaded mask values to uint8 or uint16 with minimal peak memory."""
+        if data_mask.size == 0:
+            return np.zeros(data_mask.shape, dtype=np.uint8)
+        if np.issubdtype(data_mask.dtype, np.unsignedinteger):
+            max_label = int(np.max(data_mask))
+            dtype = np.uint16 if max_label > 255 else np.uint8
+            if data_mask.dtype == dtype and data_mask.flags["C_CONTIGUOUS"] and data_mask.flags["WRITEABLE"]:
+                return data_mask
+            return np.ascontiguousarray(data_mask, dtype=dtype)
+        if np.issubdtype(data_mask.dtype, np.signedinteger):
+            min_label = int(np.min(data_mask))
+            max_label = int(np.max(data_mask))
+            dtype = np.uint16 if max_label > 255 else np.uint8
+            if min_label < 0:
+                hi = 65535 if dtype == np.uint16 else 255
+                return np.clip(data_mask, 0, hi).astype(dtype)
+            return np.ascontiguousarray(data_mask, dtype=dtype)
+
+        cleaned = np.nan_to_num(
+            data_mask, copy=not bool(getattr(data_mask.flags, "writeable", False)), nan=0.0, posinf=0.0, neginf=0.0
+        )
+        max_label = float(np.max(cleaned))
+        min_label = float(np.min(cleaned))
+        dtype = np.uint16 if max_label > 255.5 else np.uint8
+        hi = 65535.0 if dtype == np.uint16 else 255.0
+        out = np.empty(cleaned.shape, dtype=dtype)
+        n0 = cleaned.shape[0]
+        step = max(1, min(16, n0))
+        buf = np.empty((step,) + cleaned.shape[1:], dtype=np.float32)
+        for i in range(0, n0, step):
+            sl = cleaned[i : i + step]
+            n = sl.shape[0]
+            b = buf[:n]
+            np.rint(sl, out=b)
+            if min_label < 0.0 or max_label > hi:
+                np.clip(b, 0.0, hi, out=b)
+            out[i : i + n] = b
+        return out
 
     def load_current_pair(self):
         """Load the current image volume, resolve its companion mask, and refresh UI state."""
@@ -492,6 +598,8 @@ class IOControllerMixin:
         self.undo_stack.clear()
         if hasattr(self, "redo_stack"):
             self.redo_stack.clear()
+        if hasattr(self, "clear_rg_cutlines"):
+            self.clear_rg_cutlines()
 
         self.sb_brightness.set(0)
         self.sb_contrast.set(100)
@@ -504,14 +612,8 @@ class IOControllerMixin:
 
         try:
             data_img, self.affine, self.header, self.current_file_format_info = uio.read_universal_image(img_path)
-            self.img_data_raw = np.nan_to_num(data_img, copy=False)
-
-            _min, _max = float(np.min(self.img_data_raw)), float(np.max(self.img_data_raw))
-            if (_max - _min) > 1e-12:
-                scale8 = 255.0 / (_max - _min)
-                self.img_data = np.clip((self.img_data_raw - _min) * scale8, 0, 255).astype(np.uint8)
-            else:
-                self.img_data = np.zeros(self.img_data_raw.shape, dtype=np.uint8)
+            self.img_data_raw = np.nan_to_num(data_img, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
+            self.img_data = self._normalize_volume_to_uint8(self.img_data_raw)
             self._img_version = getattr(self, "_img_version", 0) + 1
 
             mask_loaded = False
@@ -525,7 +627,7 @@ class IOControllerMixin:
                 )
                 if use_specific:
                     try:
-                        data_mask, _, _, _ = uio.read_universal_image(self.specific_mask_file)
+                        data_mask, _, _, _ = uio.read_universal_image(self.specific_mask_file, as_mask=True)
                         if data_mask.shape == self.img_data_raw.shape:
                             self.mask_data = self._coerce_mask_dtype(data_mask)
                             mask_loaded = True
@@ -543,7 +645,7 @@ class IOControllerMixin:
                     ]
                     best_mask = self.get_best_mask_match(filename, mask_files)
                     if best_mask:
-                        data_mask, _, _, _ = uio.read_universal_image(os.path.join(self.mask_dir, best_mask))
+                        data_mask, _, _, _ = uio.read_universal_image(os.path.join(self.mask_dir, best_mask), as_mask=True)
                         if data_mask.shape == self.img_data_raw.shape:
                             self.mask_data = self._coerce_mask_dtype(data_mask)
                             mask_loaded = True
@@ -661,14 +763,13 @@ class IOControllerMixin:
             self.undo_stack.clear()
         if hasattr(self, "redo_stack"):
             self.redo_stack.clear()
+        if hasattr(self, "clear_rg_cutlines"):
+            self.clear_rg_cutlines()
 
-        self.img_data_raw = np.nan_to_num(np.asarray(vol_data, dtype=np.float32), copy=False)
-        _min, _max = float(np.min(self.img_data_raw)), float(np.max(self.img_data_raw))
-        if (_max - _min) > 1e-12:
-            scale = 255.0 / (_max - _min)
-            self.img_data = np.clip((self.img_data_raw - _min) * scale, 0, 255).astype(np.uint8)
-        else:
-            self.img_data = np.zeros(self.img_data_raw.shape, dtype=np.uint8)
+        self.img_data_raw = np.nan_to_num(
+            np.asarray(vol_data, dtype=np.float32), copy=False, nan=0.0, posinf=0.0, neginf=0.0
+        )
+        self.img_data = self._normalize_volume_to_uint8(self.img_data_raw)
         self._img_version = getattr(self, "_img_version", 0) + 1
 
         self.affine = np.copy(affine) if affine is not None else np.eye(4)

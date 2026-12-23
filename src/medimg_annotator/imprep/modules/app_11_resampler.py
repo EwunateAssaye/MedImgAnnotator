@@ -1,5 +1,6 @@
 # imprep/modules/app_11_resampler.py
-from medimg_annotator.imports import ctk, nib, nibabel_processing, np, tk
+from medimg_annotator import imports as _imp
+from medimg_annotator.imports import ctk, nib, np, tk
 from medimg_annotator.imprep.base import BaseNiftiTool
 from medimg_annotator.imprep.config import COLORS, FONTS
 
@@ -56,7 +57,7 @@ class ResampleFrame(BaseNiftiTool):
             order = int(self.order_var.get())
 
             img = nib.Nifti1Image(data, affine)
-            res = nibabel_processing.resample_to_output(img, voxel_sizes=(dx, dy, dz), order=order)
+            res = _imp.nibabel_processing.resample_to_output(img, voxel_sizes=(dx, dy, dz), order=order)
             return res.get_fdata(dtype=np.float32), res.affine
         except Exception:
             return data, affine

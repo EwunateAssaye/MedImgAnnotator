@@ -1,14 +1,13 @@
 # imprep/modules/app_01_dicom_to_nifti.py
+from medimg_annotator import imports as _imp
 from medimg_annotator.imports import (
     csv,
     ctk,
-    dicom2nifti,
     filedialog,
     messagebox,
     nib,
     np,
     os,
-    pydicom,
     re,
     shutil,
     tempfile,
@@ -224,7 +223,7 @@ class DicomConverterFrame(ctk.CTkFrame):
         except Exception:
             pass
         try:
-            pydicom.dcmread(filepath, stop_before_pixels=True, specific_tags=["SeriesInstanceUID"])
+            _imp.pydicom.dcmread(filepath, stop_before_pixels=True, specific_tags=["SeriesInstanceUID"])
             return True
         except Exception:
             return False
@@ -234,7 +233,7 @@ class DicomConverterFrame(ctk.CTkFrame):
         if os.path.basename(filepath).upper() == "DICOMDIR":
             return None
         try:
-            ds = pydicom.dcmread(
+            ds = _imp.pydicom.dcmread(
                 filepath,
                 stop_before_pixels=True,
                 specific_tags=["SeriesInstanceUID", "EchoTime"],
@@ -276,6 +275,7 @@ class DicomConverterFrame(ctk.CTkFrame):
         non-standard series skipped by dicom2nifti (e.g., TOO_FEW_SLICES).
         """
         slices = []
+        pydicom = _imp.pydicom
         for fpath in file_list:
             ds = pydicom.dcmread(fpath, force=True)
             if not hasattr(ds, "PixelData"):
@@ -453,7 +453,7 @@ class DicomConverterFrame(ctk.CTkFrame):
             for i, (key, file_list) in enumerate(series_registry.items()):
                 uid, echo_time = key
                 try:
-                    first_ds = pydicom.dcmread(
+                    first_ds = _imp.pydicom.dcmread(
                         file_list[0],
                         stop_before_pixels=True,
                         specific_tags=["PatientID", "SeriesDescription", "ProtocolName"],
@@ -499,7 +499,7 @@ class DicomConverterFrame(ctk.CTkFrame):
                                 shutil.copy2(src_file, dst_path)
 
                         try:
-                            dicom2nifti.convert_directory(
+                            _imp.dicom2nifti.convert_directory(
                                 temp_dir,
                                 temp_dir,
                                 compression=True,

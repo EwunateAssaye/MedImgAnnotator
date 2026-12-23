@@ -4,7 +4,6 @@ Interactive primary canvas handling slice zooming, panning, painting, and mouse 
 
 from medimg_annotator.imports import ImageTk, tk
 
-from medimg_annotator.core.geometry import resample_points
 from medimg_annotator.ui.canvas_overlays import CanvasOverlayMixin
 
 class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
@@ -51,7 +50,23 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
         self._cursor_cross_h = None
         self._cursor_cross_v = None
         self._motion_pending = False
+        self._pan_repaint_pending = False
+        self._rg_drag_pending = False
+        self._last_is_clipped = False
+        self._last_crop = None
         self._last_brush_3d = None
+
+        # Interactive Region Growing (RG) drag + cutline state
+        self._rg_dragging = False
+        self._rg_seed_3d = None
+        self._rg_seed_screen = None
+        self._rg_cur_screen = None
+        self._rg_drag_moved = False
+        self._rg_live_tol = None
+        self._rg_preview = None
+        self._rg_drawing_cutline = False
+        self._rg_cutline_screen = []
+        self._rg_cancelled = False
 
         self.bind("<Enter>", self.on_enter)
         self.bind("<Motion>", self.on_mouse_move)
@@ -126,7 +141,7 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
         return x_offset, y_offset, new_w, new_h
 
     def repaint(self):
-        """Repaint image texture if resized/updated and refresh tool/cursor overlays."""
+        """Repaint visible viewport texture (clipping off-screen zoomed pixels) and refresh overlays."""
         if self.current_image is None or self.editor is None:
             self.delete("all")
             self._image_id = None
@@ -138,15 +153,40 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
         if w <= 0 or h <= 0:
             return
 
+        c_w = self.winfo_width()
+        c_h = self.winfo_height()
+        if c_w > 1 and c_h > 1 and (x < 0 or y < 0 or x + w > c_w or y + h > c_h):
+            vx0 = max(0, x)
+            vy0 = max(0, y)
+            vx1 = min(c_w, x + w)
+            vy1 = min(c_h, y + h)
+            self._last_is_clipped = True
+            if vx1 <= vx0 or vy1 <= vy0:
+                if self._image_id is not None:
+                    self.coords(self._image_id, -10000, -10000)
+                self._ensure_cursor_items()
+                self.tag_raise("tool_overlay")
+                self.tag_raise("cursor_overlay")
+                self.update_overlays_only()
+                return
+            crop = (vx0 - x, vy0 - y, vx1 - vx0, vy1 - vy0)
+            draw_x, draw_y = vx0, vy0
+        else:
+            crop = None
+            draw_x, draw_y = x, y
+            self._last_is_clipped = False
+
         if (
             not hasattr(self, "_last_size")
             or self._last_size != (w, h)
+            or getattr(self, "_last_crop", None) != crop
             or getattr(self, "_last_image", None) is not self.current_image
             or getattr(self, "_last_render_token", -1) != self._render_token
         ):
-            resized = self._render_scaled_composite(w, h)
+            resized = self._render_scaled_composite(w, h, crop=crop)
             self.photo_image = ImageTk.PhotoImage(resized)
             self._last_size = (w, h)
+            self._last_crop = crop
             self._last_image = self.current_image
             self._last_render_token = self._render_token
 
@@ -155,9 +195,9 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
             self._cursor_circle = None
             self._cursor_cross_h = None
             self._cursor_cross_v = None
-            self._image_id = self.create_image(x, y, anchor=tk.NW, image=self.photo_image)
+            self._image_id = self.create_image(draw_x, draw_y, anchor=tk.NW, image=self.photo_image)
         else:
-            self.coords(self._image_id, x, y)
+            self.coords(self._image_id, draw_x, draw_y)
             self.itemconfig(self._image_id, image=self.photo_image)
 
         self._ensure_cursor_items()
@@ -165,8 +205,39 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
         self.tag_raise("cursor_overlay")
         self.update_overlays_only()
 
+    def clear_rg_preview(self, redraw=True):
+        """Clear any in-progress Region Growing live preview or active cutline stroke."""
+        self._rg_dragging = False
+        self._rg_seed_3d = None
+        self._rg_seed_screen = None
+        self._rg_cur_screen = None
+        self._rg_drag_moved = False
+        self._rg_live_tol = None
+        self._rg_preview = None
+        self._rg_drawing_cutline = False
+        self._rg_cutline_screen = []
+        if redraw:
+            self.update_overlays_only()
+
+    def cancel_rg_operation(self):
+        """Cancel an in-progress RG drag or cutline without modifying the mask."""
+        self._rg_cancelled = True
+        self.clear_rg_preview(redraw=True)
+
+    def _clamped_3d_coords_from_screen(self, screen_x, screen_y):
+        """Map screen (x, y) to 3D volume coords, clamping smoothly to image borders during drags."""
+        rx, ry, rw, rh = self.get_draw_rect()
+        if rw <= 0 or rh <= 0 or self.current_image is None or self.editor is None:
+            return None
+        cx = max(rx, min(screen_x, rx + rw))
+        cy = max(ry, min(screen_y, ry + rh))
+        coords = self.editor.get_3d_coords_from_screen((cx, cy), self)
+        if coords is None or coords[0] is None:
+            return None
+        return coords
+
     def handle_interaction(self, screen_x, screen_y, is_drag=False):
-        """Dispatch brush, bucket, or wand actions at mapped 3D voxel coordinates."""
+        """Dispatch brush, fill, or RG actions at mapped 3D voxel coordinates."""
         if self.editor is None or self.editor.img_data is None:
             return
         if hasattr(self.editor, "record_user_activity"):
@@ -184,16 +255,23 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
             else:
                 self.editor.apply_brush(cx, cy, cz)
             self._last_brush_3d = (cx, cy, cz)
-        elif mode == "bucket":
-            self.editor.apply_bucket(cx, cy, cz)
-        elif mode == "wand":
-            self.editor.apply_wand(cx, cy, cz)
+        elif mode in ("fill", "bucket"):
+            self.editor.apply_fill(cx, cy, cz)
+        elif mode in ("rg", "wand"):
+            self.editor.apply_rg(cx, cy, cz)
 
     def on_resize(self, event):
         self.repaint()
 
     def on_enter(self, event):
-        self.focus_set()
+        # Only take keyboard focus when the main workstation window is already active,
+        # so moving the mouse across the background canvas never steals focus from popups.
+        try:
+            focused = self.focus_get()
+            if focused is not None and focused.winfo_toplevel() == self.winfo_toplevel():
+                self.focus_set()
+        except Exception:
+            pass
 
     def on_leave(self, event):
         self.cursor_pos = None
@@ -220,26 +298,47 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
         self.update_cursor_only()
 
     def on_mouse_press_left(self, event):
+        try:
+            self.focus_set()
+        except Exception:
+            pass
         if self.editor and hasattr(self.editor, "record_user_activity"):
             self.editor.record_user_activity()
         if self.editor and getattr(self.editor, "obdet_active", False):
             self.editor.on_obdet_canvas_click(event.x, event.y, self)
             return
-        if self.editor.tool_mode == "freehand":
-            if self.control_points:
-                min_dist, min_idx = 999999.0, None
-                for i, pt in enumerate(self.control_points):
-                    dx, dy = pt[0] - event.x, pt[1] - event.y
-                    dist = (dx * dx + dy * dy) ** 0.5
-                    if dist < 8.0:
-                        min_dist, min_idx = dist, i
-                if min_dist < 8.0:
-                    self.dragging_idx = min_idx
-                    return
+
+        mode = self.editor.tool_mode if self.editor else "brush"
+        if mode in ("draw", "freehand"):
+            coords_3d = self.editor.get_3d_coords_from_screen((event.x, event.y), self) if self.editor else (None, None, None)
+            if coords_3d is None or coords_3d[0] is None:
+                return
             self.raw_points = [(event.x, event.y)]
             self.drawing_new = True
             self.control_points = []
             self.update_overlays_only()
+        elif mode in ("rg", "wand"):
+            coords_3d = self.editor.get_3d_coords_from_screen((event.x, event.y), self) if self.editor else (None, None, None)
+            if coords_3d is None or coords_3d[0] is None:
+                return
+            ctrl_held = (getattr(event, "state", 0) & 0x0004) != 0
+            self._rg_cancelled = False
+            if ctrl_held:
+                self._rg_drawing_cutline = True
+                self._rg_dragging = False
+                self._rg_cutline_screen = [(event.x, event.y)]
+                self.update_overlays_only()
+            else:
+                self._rg_dragging = True
+                self._rg_drawing_cutline = False
+                self._rg_seed_3d = coords_3d
+                self._rg_seed_screen = (event.x, event.y)
+                self._rg_cur_screen = (event.x, event.y)
+                self._rg_drag_moved = False
+                self._rg_live_tol = float(self.editor.wand_tolerance)
+                res = self.editor.compute_rg_2d(*coords_3d, tolerance=self._rg_live_tol)
+                self._rg_preview = (*res, self._rg_live_tol) if res is not None else None
+                self.update_overlays_only()
         else:
             coords_3d = self.editor.get_3d_coords_from_screen((event.x, event.y), self) if self.editor else (None, None, None)
             if coords_3d is None or coords_3d[0] is None:
@@ -258,37 +357,109 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
         if self.editor and getattr(self.editor, "obdet_active", False):
             self.editor.on_obdet_drag(event.x, event.y, self)
             return
-        if self.editor.tool_mode == "freehand":
+
+        mode = self.editor.tool_mode if self.editor else "brush"
+        if mode in ("draw", "freehand"):
             if self.drawing_new:
-                self.raw_points.append((event.x, event.y))
-            elif self.dragging_idx is not None:
-                self.control_points[self.dragging_idx] = (event.x, event.y)
-            self.update_overlays_only()
-        elif self.editor.tool_mode == "brush":
+                if not self.raw_points or (
+                    (event.x - self.raw_points[-1][0]) ** 2 + (event.y - self.raw_points[-1][1]) ** 2 >= 2.25
+                ):
+                    self.raw_points.append((event.x, event.y))
+                self.update_overlays_only()
+        elif mode in ("rg", "wand"):
+            if self._rg_cancelled:
+                return
+            if self._rg_drawing_cutline:
+                if not self._rg_cutline_screen or (
+                    (event.x - self._rg_cutline_screen[-1][0]) ** 2 + (event.y - self._rg_cutline_screen[-1][1]) ** 2 >= 2.25
+                ):
+                    self._rg_cutline_screen.append((event.x, event.y))
+                self.update_overlays_only()
+            elif self._rg_dragging and self._rg_seed_3d is not None:
+                self._rg_cur_screen = (event.x, event.y)
+                dx = event.x - self._rg_seed_screen[0]
+                dy = event.y - self._rg_seed_screen[1]
+                if (dx * dx + dy * dy) >= 16.0:
+                    self._rg_drag_moved = True
+                if self._rg_drag_moved and not self._rg_drag_pending:
+                    self._rg_drag_pending = True
+                    self.after_idle(self._flush_rg_drag)
+        elif mode == "brush":
             self.handle_interaction(event.x, event.y, is_drag=True)
             self.update_cursor_only()
+
+    def _flush_rg_drag(self):
+        self._rg_drag_pending = False
+        if not self._rg_dragging or self._rg_cancelled or self._rg_seed_3d is None or self._rg_cur_screen is None:
+            return
+        cur_3d = self._clamped_3d_coords_from_screen(self._rg_cur_screen[0], self._rg_cur_screen[1])
+        if cur_3d is not None:
+            live_tol = self.editor.compute_rg_drag_tolerance(self._rg_seed_3d, cur_3d)
+            self._rg_live_tol = live_tol
+            self.editor.wand_tolerance = live_tol
+            if hasattr(self.editor, "spin_wand_tol_var"):
+                self.editor.spin_wand_tol_var.set(str(live_tol))
+            res = self.editor.compute_rg_2d(*self._rg_seed_3d, tolerance=live_tol)
+            self._rg_preview = (*res, live_tol) if res is not None else None
+            self.update_overlays_only()
 
     def on_mouse_release_left(self, event):
         if self.editor and getattr(self.editor, "obdet_active", False):
             if hasattr(self.editor, "on_obdet_release"):
                 self.editor.on_obdet_release()
             return
-        if self.editor.tool_mode == "freehand":
+
+        mode = self.editor.tool_mode if self.editor else "brush"
+        if mode in ("draw", "freehand"):
             if self.drawing_new:
                 self.drawing_new = False
-                if len(self.raw_points) > 5:
-                    self.control_points = resample_points(self.raw_points, n_pts=25)
-                else:
-                    self.raw_points, self.control_points = [], []
-            if self.dragging_idx is not None:
-                self.dragging_idx = None
-            self.update_overlays_only()
+                pts = list(self.raw_points)
+                self.raw_points = []
+                self.control_points = []
+                if len(pts) >= 3 and self.editor:
+                    self.editor.apply_draw_polygon(pts, canvas_widget=self)
+                self.update_overlays_only()
+            return
+
+        if mode in ("rg", "wand"):
+            if self._rg_cancelled:
+                self._rg_cancelled = False
+                self.clear_rg_preview(redraw=True)
+                return
+            if self._rg_drawing_cutline:
+                self._rg_drawing_cutline = False
+                pts = list(self._rg_cutline_screen)
+                self._rg_cutline_screen = []
+                if len(pts) >= 2 and self.editor:
+                    self.editor.apply_rg_cutline(pts, canvas_widget=self)
+                self.update_overlays_only()
+                return
+            if self._rg_dragging:
+                if self._rg_drag_pending:
+                    self._flush_rg_drag()
+                seed = self._rg_seed_3d
+                tol = self._rg_live_tol if self._rg_drag_moved else self.editor.wand_tolerance
+                self.clear_rg_preview(redraw=False)
+                if seed is not None and self.editor:
+                    self.editor.apply_rg(*seed, tolerance=tol, push_history=True)
+                self.update_overlays_only()
+                return
 
         self._last_brush_3d = None
         if self.editor and hasattr(self.editor, "update_volume_stats"):
             self.editor.update_volume_stats()
 
     def on_mouse_press_right(self, event):
+        # MITK-style cancel: right-click while dragging RG or drawing a contour cancels cleanly
+        if self._rg_dragging or self._rg_drawing_cutline:
+            self.cancel_rg_operation()
+            return
+        if self.drawing_new:
+            self.drawing_new = False
+            self.raw_points = []
+            self.control_points = []
+            self.update_overlays_only()
+            return
         self.last_pan_pos = (event.x, event.y)
         self.config(cursor="fleur")
 
@@ -304,11 +475,21 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
             if self.raw_points:
                 self.raw_points = [(p[0] + dx, p[1] + dy) for p in self.raw_points]
             if self._image_id is not None and self.current_image is not None and not getattr(self.editor, "obdet_active", False):
-                x, y, _, _ = self.get_draw_rect()
-                self.coords(self._image_id, x, y)
-                self.move("tool_overlay", dx, dy)
+                x, y, w, h = self.get_draw_rect()
+                c_w, c_h = self.winfo_width(), self.winfo_height()
+                will_clip = c_w > 1 and c_h > 1 and (x < 0 or y < 0 or x + w > c_w or y + h > c_h)
+                if not getattr(self, "_last_is_clipped", False) and not will_clip:
+                    self.coords(self._image_id, x, y)
+                    self.move("tool_overlay", dx, dy)
+                elif not self._pan_repaint_pending:
+                    self._pan_repaint_pending = True
+                    self.after_idle(self._flush_pan_repaint)
             else:
                 self.repaint()
+
+    def _flush_pan_repaint(self):
+        self._pan_repaint_pending = False
+        self.repaint()
 
     def on_mouse_release_right(self, event):
         self.last_pan_pos = None
@@ -326,6 +507,21 @@ class EditorCanvas(CanvasOverlayMixin, tk.Canvas):
             direction = -1
         else:
             direction = 1 if event.delta > 0 else -1
+
+        if self._rg_dragging and self._rg_seed_3d is not None:
+            # Fine-tune Region Growing intensity cutoff live with mouse wheel while dragging
+            cur_tol = float(self._rg_live_tol if self._rg_live_tol is not None else self.editor.wand_tolerance)
+            step = max(1.0, cur_tol * 0.08)
+            new_tol = round(max(0.5, cur_tol + direction * step), 1)
+            self._rg_drag_moved = True
+            self._rg_live_tol = new_tol
+            self.editor.wand_tolerance = new_tol
+            if hasattr(self.editor, "spin_wand_tol_var"):
+                self.editor.spin_wand_tol_var.set(str(new_tol))
+            res = self.editor.compute_rg_2d(*self._rg_seed_3d, tolerance=new_tol)
+            self._rg_preview = (*res, new_tol) if res is not None else None
+            self.update_overlays_only()
+            return "break"
 
         if self.editor and getattr(self.editor, "obdet_active", False):
             if getattr(self.editor, "obdet_boxes", None) and getattr(self.editor, "active_obdet_box_idx", None) is not None:

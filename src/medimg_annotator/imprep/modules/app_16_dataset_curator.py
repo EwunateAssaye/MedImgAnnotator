@@ -527,7 +527,7 @@ class DatasetCuratorFrame(BaseNiftiTool):
                         num = int(match.group(1))
                         if num > max_num:
                             max_num = num
-                    except:
+                    except Exception:
                         pass
         return max_num + 1
 

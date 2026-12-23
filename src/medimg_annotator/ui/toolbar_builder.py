@@ -84,122 +84,266 @@ class ToolbarBuilderMixin:
         row2.pack(fill=tk.X, pady=(0, 4))
 
         g2_1 = self.create_toolbar_group(row2)
-        ctk.CTkLabel(g2_1, text="View:", font=("Arial", 11, "bold")).pack(side=tk.LEFT, padx=2)
+        # Grouped View box containing Axial, Coronal, and Sagittal plane selectors
+        self.view_tool_box = ctk.CTkFrame(
+            g2_1,
+            fg_color="#1e2124",
+            corner_radius=6,
+            border_width=1,
+            border_color="#454c54",
+        )
+        self.view_tool_box.pack(side=tk.LEFT, padx=(0, 4))
+        ctk.CTkLabel(self.view_tool_box, text="View:", font=("Arial", 11, "bold"), height=24).pack(
+            side=tk.LEFT, padx=(6, 3), pady=2
+        )
         self.view_var = tk.IntVar(value=2)
-        for txt, val in (("Ax", 2), ("Cor", 1), ("Sag", 0)):
-            ctk.CTkRadioButton(
-                g2_1, text=txt, variable=self.view_var, value=val, command=self.change_view_axis, width=45
-            ).pack(side=tk.LEFT, padx=2)
+        self.view_radios = []
+        for idx, (txt, val) in enumerate((("Ax", 2), ("Cor", 1), ("Sag", 0))):
+            rb = ctk.CTkRadioButton(
+                self.view_tool_box,
+                text=txt,
+                variable=self.view_var,
+                value=val,
+                command=self.change_view_axis,
+                width=40,
+            )
+            rb.pack(side=tk.LEFT, padx=(0, 6 if idx == 2 else 2), pady=2)
+            self.view_radios.append(rb)
 
         g2_2 = self.create_toolbar_group(row2)
-        ctk.CTkLabel(g2_2, text="Scope:", font=("Arial", 11, "bold")).pack(side=tk.LEFT, padx=2)
+        # Grouped Scope box containing 2D and 3D operation scope selectors
+        self.scope_tool_box = ctk.CTkFrame(
+            g2_2,
+            fg_color="#1e2124",
+            corner_radius=6,
+            border_width=1,
+            border_color="#454c54",
+        )
+        self.scope_tool_box.pack(side=tk.LEFT, padx=(0, 4))
+        ctk.CTkLabel(self.scope_tool_box, text="Scope:", font=("Arial", 11, "bold"), height=24).pack(
+            side=tk.LEFT, padx=(6, 3), pady=2
+        )
         self.scope_var = tk.StringVar(value="2D")
-        ctk.CTkRadioButton(g2_2, text="2D", variable=self.scope_var, value="2D", width=45).pack(side=tk.LEFT, padx=2)
-        ctk.CTkRadioButton(g2_2, text="3D", variable=self.scope_var, value="3D", width=45).pack(side=tk.LEFT, padx=2)
+        self.radio_scope_2d = ctk.CTkRadioButton(
+            self.scope_tool_box, text="2D", variable=self.scope_var, value="2D", width=40
+        )
+        self.radio_scope_2d.pack(side=tk.LEFT, padx=(0, 2), pady=2)
+        self.radio_scope_3d = ctk.CTkRadioButton(
+            self.scope_tool_box, text="3D", variable=self.scope_var, value="3D", width=40
+        )
+        self.radio_scope_3d.pack(side=tk.LEFT, padx=(0, 6), pady=2)
 
         g2_3 = self.create_toolbar_group(row2)
-        ctk.CTkLabel(g2_3, text="Tool:", font=("Arial", 11, "bold")).pack(side=tk.LEFT, padx=2)
+        ctk.CTkLabel(g2_3, text="Tool:", font=("Arial", 11, "bold")).pack(side=tk.LEFT, padx=(2, 4))
         self.tool_var = tk.StringVar(value="brush")
-        ctk.CTkRadioButton(
-            g2_3, text="Brush", variable=self.tool_var, value="brush", command=self.change_tool_mode, width=55
-        ).pack(side=tk.LEFT, padx=2)
-        ctk.CTkRadioButton(
-            g2_3, text="Bucket", variable=self.tool_var, value="bucket", command=self.change_tool_mode, width=65
-        ).pack(side=tk.LEFT, padx=2)
-        ctk.CTkRadioButton(
-            g2_3, text="Poly", variable=self.tool_var, value="freehand", command=self.change_tool_mode, width=55
-        ).pack(side=tk.LEFT, padx=2)
 
-        self.poly_auto_var = tk.BooleanVar(value=False)
-        self.check_poly_auto = ctk.CTkCheckBox(
-            g2_3, text="(Auto)", variable=self.poly_auto_var, state="disabled", width=65
+        # Grouped Paint / Erase box sharing a common Radius control
+        self.brush_tool_box = ctk.CTkFrame(
+            g2_3,
+            fg_color="#1e2124",
+            corner_radius=6,
+            border_width=1,
+            border_color="#454c54",
         )
-        self.check_poly_auto.pack(side=tk.LEFT, padx=(0, 5))
+        self.brush_tool_box.pack(side=tk.LEFT, padx=(0, 6))
 
-        ctk.CTkRadioButton(
-            g2_3, text="Wand", variable=self.tool_var, value="wand", command=self.change_tool_mode, width=55
-        ).pack(side=tk.LEFT, padx=2)
-        ctk.CTkLabel(g2_3, text="(Tol:", font=("Arial", 11)).pack(side=tk.LEFT, padx=(0, 1))
-        self.spin_wand_tol_var = tk.StringVar(value=str(self.wand_tolerance))
-        self.spin_wand_tol = ctk.CTkEntry(g2_3, textvariable=self.spin_wand_tol_var, width=35, state="disabled")
-        self.spin_wand_tol.pack(side=tk.LEFT, padx=1)
-        self.spin_wand_tol.bind("<Return>", self.change_wand_tol_event)
-        self.spin_wand_tol.bind("<FocusOut>", self.change_wand_tol_event)
-
-        ctk.CTkLabel(g2_3, text="Lim:", font=("Arial", 11)).pack(side=tk.LEFT, padx=(2, 1))
-        self.spin_wand_bound_var = tk.StringVar(value=str(self.wand_limit))
-        self.spin_wand_bound = ctk.CTkEntry(g2_3, textvariable=self.spin_wand_bound_var, width=40, state="disabled")
-        self.spin_wand_bound.pack(side=tk.LEFT, padx=1)
-        self.spin_wand_bound.bind("<Return>", self.change_wand_bound_event)
-        self.spin_wand_bound.bind("<FocusOut>", self.change_wand_bound_event)
-        ctk.CTkLabel(g2_3, text=")", font=("Arial", 11)).pack(side=tk.LEFT, padx=(0, 5))
-
-        g2_4 = self.create_toolbar_group(row2)
-        self.eraser_var = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(g2_4, text="Eraser", variable=self.eraser_var, command=self.toggle_eraser, width=65).pack(
-            side=tk.LEFT, padx=2
+        ctk.CTkLabel(self.brush_tool_box, text="Rad:", font=("Arial", 11, "bold"), height=24).pack(
+            side=tk.LEFT, padx=(6, 2), pady=2
         )
-        ctk.CTkLabel(g2_4, text="Rad:", font=("Arial", 11, "bold")).pack(side=tk.LEFT, padx=2)
         self.spin_brush_var = tk.StringVar(value=str(self.brush_size))
-        self.spin_brush = ctk.CTkEntry(g2_4, textvariable=self.spin_brush_var, width=45)
-        self.spin_brush.pack(side=tk.LEFT, padx=2)
+        self.spin_brush = ctk.CTkEntry(self.brush_tool_box, textvariable=self.spin_brush_var, width=42, height=24)
+        self.spin_brush.pack(side=tk.LEFT, padx=(0, 6), pady=2)
         self.spin_brush.bind("<Return>", self.change_brush_size_event)
         self.spin_brush.bind("<FocusOut>", self.change_brush_size_event)
 
-        g2_5 = self.create_toolbar_group(row2)
-        ctk.CTkLabel(g2_5, text="Slices:", font=("Arial", 11, "bold")).pack(side=tk.LEFT, padx=(1, 1))
-        self.line_slices = ctk.CTkEntry(g2_5, placeholder_text="10,15", width=62)
-        self.line_slices.pack(side=tk.LEFT, padx=(1, 2))
-        self.btn_interpolate = ctk.CTkButton(
-            g2_5, text="Interpolate", command=self.apply_interpolation, fg_color="#2b5c8f", width=72
+        self.radio_paint = ctk.CTkRadioButton(
+            self.brush_tool_box,
+            text="Paint",
+            variable=self.tool_var,
+            value="brush",
+            command=self.change_tool_mode,
+            width=54,
         )
-        self.btn_interpolate.pack(side=tk.LEFT, padx=(1, 2))
+        self.radio_paint.pack(side=tk.LEFT, padx=(2, 4), pady=2)
+
+        self.eraser_var = tk.BooleanVar(value=False)
+        self.check_erase = ctk.CTkCheckBox(
+            self.brush_tool_box,
+            text="Erase",
+            variable=self.eraser_var,
+            command=self.toggle_eraser,
+            width=56,
+        )
+        self.check_erase.pack(side=tk.LEFT, padx=(2, 6), pady=2)
+
+        ctk.CTkRadioButton(
+            g2_3, text="Fill", variable=self.tool_var, value="fill", command=self.change_tool_mode, width=46
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        # Grouped Draw box containing Draw mode, Paint/Erase action, and Auto edge-snap toggle
+        self.draw_tool_box = ctk.CTkFrame(
+            g2_3,
+            fg_color="#1e2124",
+            corner_radius=6,
+            border_width=1,
+            border_color="#454c54",
+        )
+        self.draw_tool_box.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.radio_draw = ctk.CTkRadioButton(
+            self.draw_tool_box,
+            text="Draw",
+            variable=self.tool_var,
+            value="draw",
+            command=self.change_tool_mode,
+            width=52,
+        )
+        self.radio_draw.pack(side=tk.LEFT, padx=(6, 3), pady=2)
+
+        self.draw_action_var = tk.StringVar(value="Paint")
+        self.combo_draw_action = ctk.CTkOptionMenu(
+            self.draw_tool_box,
+            values=["Paint", "Erase"],
+            variable=self.draw_action_var,
+            width=68,
+            height=24,
+            font=("Arial", 10, "bold"),
+            state="disabled",
+            command=lambda _v: self.lbl_overlay.update_overlays_only() if hasattr(self, "lbl_overlay") else None,
+        )
+        self.combo_draw_action.pack(side=tk.LEFT, padx=(0, 4), pady=2)
+
+        self.poly_auto_var = tk.BooleanVar(value=False)
+        self.check_poly_auto = ctk.CTkCheckBox(
+            self.draw_tool_box, text="Auto", variable=self.poly_auto_var, state="disabled", width=50
+        )
+        self.check_poly_auto.pack(side=tk.LEFT, padx=(2, 6), pady=2)
+
+        # Grouped RG (Region Growing) box containing RG mode, Tolerance, and spatial Limit
+        self.rg_tool_box = ctk.CTkFrame(
+            g2_3,
+            fg_color="#1e2124",
+            corner_radius=6,
+            border_width=1,
+            border_color="#454c54",
+        )
+        self.rg_tool_box.pack(side=tk.LEFT, padx=(0, 4))
+
+        self.radio_rg = ctk.CTkRadioButton(
+            self.rg_tool_box,
+            text="RG",
+            variable=self.tool_var,
+            value="rg",
+            command=self.change_tool_mode,
+            width=42,
+        )
+        self.radio_rg.pack(side=tk.LEFT, padx=(6, 3), pady=2)
+        ctk.CTkLabel(self.rg_tool_box, text="Tol:", font=("Arial", 11), height=24).pack(side=tk.LEFT, padx=(0, 2), pady=2)
+        self.spin_wand_tol_var = tk.StringVar(value=str(self.wand_tolerance))
+        self.spin_wand_tol = ctk.CTkEntry(
+            self.rg_tool_box, textvariable=self.spin_wand_tol_var, width=38, height=24, state="disabled"
+        )
+        self.spin_wand_tol.pack(side=tk.LEFT, padx=(0, 4), pady=2)
+        self.spin_wand_tol.bind("<Return>", self.change_wand_tol_event)
+        self.spin_wand_tol.bind("<FocusOut>", self.change_wand_tol_event)
+
+        ctk.CTkLabel(self.rg_tool_box, text="Lim:", font=("Arial", 11), height=24).pack(side=tk.LEFT, padx=(2, 2), pady=2)
+        self.spin_wand_bound_var = tk.StringVar(value=str(self.wand_limit))
+        self.spin_wand_bound = ctk.CTkEntry(
+            self.rg_tool_box, textvariable=self.spin_wand_bound_var, width=38, height=24, state="disabled"
+        )
+        self.spin_wand_bound.pack(side=tk.LEFT, padx=(0, 6), pady=2)
+        self.spin_wand_bound.bind("<Return>", self.change_wand_bound_event)
+        self.spin_wand_bound.bind("<FocusOut>", self.change_wand_bound_event)
+
+        g2_5 = self.create_toolbar_group(row2)
+        # Grouped Slice Interpolation box containing Slices input and Interpolate button
+        self.interp_tool_box = ctk.CTkFrame(
+            g2_5,
+            fg_color="#1e2124",
+            corner_radius=6,
+            border_width=1,
+            border_color="#454c54",
+        )
+        self.interp_tool_box.pack(side=tk.LEFT, padx=(0, 6))
+
+        ctk.CTkLabel(self.interp_tool_box, text="Slices:", font=("Arial", 11, "bold"), height=24).pack(
+            side=tk.LEFT, padx=(6, 2), pady=2
+        )
+        self.line_slices = ctk.CTkEntry(self.interp_tool_box, placeholder_text="10,15", width=58, height=24)
+        self.line_slices.pack(side=tk.LEFT, padx=(0, 4), pady=2)
+        self.btn_interpolate = ctk.CTkButton(
+            self.interp_tool_box,
+            text="Interpolate",
+            command=self.apply_interpolation,
+            fg_color="#2b5c8f",
+            width=72,
+            height=24,
+        )
+        self.btn_interpolate.pack(side=tk.LEFT, padx=(0, 6), pady=2)
+
         self.btn_obdet = ctk.CTkButton(
             g2_5, text="ObDet", command=self.toggle_obdet_mode, fg_color="#1b5e20", hover_color="#2e7d32", width=62
         )
-        self.btn_obdet.pack(side=tk.LEFT, padx=(1, 2))
+        self.btn_obdet.pack(side=tk.LEFT, padx=(0, 2))
 
     def _build_row3_labels(self, parent):
         row3 = ctk.CTkFrame(parent, fg_color="transparent")
         row3.pack(fill=tk.X, pady=(0, 6))
 
-        g3_1 = ctk.CTkFrame(row3, fg_color="transparent")
-        g3_1.pack(side=tk.LEFT, expand=False, padx=(0, 10))
+        # Grouped Multi-label box containing Multi-label toggle, Value ID, Color, Swatch, and Organ Name
+        self.multilabel_tool_box = ctk.CTkFrame(
+            row3,
+            fg_color="#1e2124",
+            corner_radius=6,
+            border_width=1,
+            border_color="#454c54",
+        )
+        self.multilabel_tool_box.pack(side=tk.LEFT, expand=False, padx=(2, 8))
+
         self.multilabel_var = tk.BooleanVar(value=False)
         self.check_multilabel = ctk.CTkCheckBox(
-            g3_1, text="Multi-label", variable=self.multilabel_var, command=self.toggle_multilabel, width=85
+            self.multilabel_tool_box,
+            text="Multi-label",
+            variable=self.multilabel_var,
+            command=self.toggle_multilabel,
+            width=85,
         )
-        self.check_multilabel.pack(side=tk.LEFT, padx=2)
-        ctk.CTkLabel(g3_1, text="Val:").pack(side=tk.LEFT, padx=2)
+        self.check_multilabel.pack(side=tk.LEFT, padx=(6, 4), pady=2)
+        ctk.CTkLabel(self.multilabel_tool_box, text="Val:", height=24).pack(side=tk.LEFT, padx=(2, 2), pady=2)
         self.combo_value = ctk.CTkComboBox(
-            g3_1,
+            self.multilabel_tool_box,
             values=[str(i) for i in range(1, 101)],
             command=self.on_value_selection,
             width=65,
+            height=24,
             state="disabled",
         )
-        self.combo_value.pack(side=tk.LEFT, padx=2)
-        ctk.CTkLabel(g3_1, text="Color:").pack(side=tk.LEFT, padx=2)
+        self.combo_value.pack(side=tk.LEFT, padx=(0, 4), pady=2)
+        ctk.CTkLabel(self.multilabel_tool_box, text="Color:", height=24).pack(side=tk.LEFT, padx=(2, 2), pady=2)
         self.combo_color = ctk.CTkComboBox(
-            g3_1,
+            self.multilabel_tool_box,
             values=list(self.color_map.keys()),
             command=self.on_color_selection,
             width=126,
+            height=24,
             state="disabled",
         )
         self.combo_color.set(self.value_to_color.get(1, next(iter(self.color_map))))
-        self.combo_color.pack(side=tk.LEFT, padx=2)
+        self.combo_color.pack(side=tk.LEFT, padx=(0, 4), pady=2)
         self.lbl_color_swatch = ctk.CTkLabel(
-            g3_1,
+            self.multilabel_tool_box,
             text="",
             width=18,
             height=18,
             corner_radius=4,
             fg_color="#ff0000",
         )
-        self.lbl_color_swatch.pack(side=tk.LEFT, padx=(2, 4))
-        self.line_name = ctk.CTkEntry(g3_1, placeholder_text="Name", width=90, state="disabled")
-        self.line_name.pack(side=tk.LEFT, padx=(2, 10))
+        self.lbl_color_swatch.pack(side=tk.LEFT, padx=(0, 4), pady=2)
+        self.line_name = ctk.CTkEntry(
+            self.multilabel_tool_box, placeholder_text="Name", width=90, height=24, state="disabled"
+        )
+        self.line_name.pack(side=tk.LEFT, padx=(0, 6), pady=2)
         self.line_name.bind("<KeyRelease>", self.on_label_name_changed)
         self.line_name.bind("<FocusOut>", self.on_label_name_changed)
 
@@ -454,6 +598,7 @@ class ToolbarBuilderMixin:
         self.bind("s", lambda e: None if self._is_typing_in_entry() else self.quick_save_mask())
         self.bind("S", lambda e: None if self._is_typing_in_entry() else self.quick_save_mask())
         self.bind("<Return>", lambda e: None if self._is_typing_in_entry() else self.handle_return_key(e))
+        self.bind("<Escape>", lambda e: self.handle_escape_key(e))
         self.bind("<Delete>", lambda e: None if self._is_typing_in_entry() else self.delete_active_obdet_box(e))
         self.bind("<BackSpace>", lambda e: None if self._is_typing_in_entry() else self.delete_active_obdet_box(e))
 

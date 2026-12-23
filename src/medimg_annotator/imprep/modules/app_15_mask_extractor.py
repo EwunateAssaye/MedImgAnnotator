@@ -1,5 +1,6 @@
 # imprep/modules/app_15_mask_extractor.py
-from medimg_annotator.imports import ctk, ndimage_label as label, np, tk
+from medimg_annotator import imports as _imp
+from medimg_annotator.imports import ctk, np, tk
 from medimg_annotator.imprep.base import BaseNiftiTool
 from medimg_annotator.imprep.config import COLORS, FONTS
 
@@ -80,7 +81,7 @@ class MaskExtractorFrame(BaseNiftiTool):
 
         if mode == "largest":
             # Operate directly on a 1-byte boolean mask to avoid allocating an int64 copy of the volume
-            lbls, num_features = label(arr > 0.5)
+            lbls, num_features = _imp.ndimage_label(arr > 0.5)
             if num_features == 0:
                 return arr
             counts = np.bincount(lbls.ravel())

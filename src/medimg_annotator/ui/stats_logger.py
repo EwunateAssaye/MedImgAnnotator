@@ -2,6 +2,7 @@
 Multi-label selection, real-time physical volume statistics, active annotation timer, and CSV logging.
 """
 
+from medimg_annotator import imports as _imp
 from medimg_annotator.imports import csv, ctk, datetime, messagebox, np, os, subprocess, sys, time, tk
 
 from medimg_annotator.core.config import LABEL_COLOR_MAP, Settings, default_color_name_for_label
@@ -82,16 +83,70 @@ class StatsLoggerMixin:
 
     @staticmethod
     def _bincount_positive_labels(mask_data):
-        """Count voxels for every positive foreground label via fast O(N) bincount."""
+        """
+        Count voxels for every positive foreground label with O(1) extra memory.
+
+        Uses chunked `cv2.calcHist` for `uint8` / `uint16` volumes (avoids NumPy's 8x
+        `int64` full-volume copy inside `np.bincount`, saving >330 MB per call on 3D CT/MRI),
+        and chunked axis-0 `np.bincount` fallback for arbitrary dtypes.
+        """
+        if mask_data is None or mask_data.size == 0:
+            return np.zeros(0, dtype=np.int64), []
+
         try:
-            flat_mask = mask_data.ravel()
-            if not np.issubdtype(flat_mask.dtype, np.integer):
-                flat_mask = np.nan_to_num(flat_mask).round().astype(np.int32)
-            elif flat_mask.dtype.kind in ("i", "f") and np.any(flat_mask < 0):
-                flat_mask = np.maximum(flat_mask, 0)
-            counts = np.bincount(flat_mask)
-            labels_present = (np.flatnonzero(counts[1:]) + 1).tolist() if len(counts) > 1 else []
-            return counts, labels_present
+            # Fast zero-copy-friendly OpenCV histogram path for uint8 and uint16 masks
+            if mask_data.dtype in (np.uint8, np.uint16):
+                cv2 = _imp.cv2
+                n_bins = 256 if mask_data.dtype == np.uint8 else 65536
+                if mask_data.flags["C_CONTIGUOUS"]:
+                    cols = max(1, min(int(mask_data.shape[-1]), 16384))
+                    total_elems = int(mask_data.size)
+                    if total_elems % cols == 0:
+                        arr2d = mask_data.reshape(-1, cols)
+                        counts = np.zeros(n_bins, dtype=np.int64)
+                        n_rows = arr2d.shape[0]
+                        step = 16384
+                        for r0 in range(0, n_rows, step):
+                            h = cv2.calcHist([arr2d[r0 : r0 + step]], [0], None, [n_bins], [0, n_bins])
+                            counts += h.ravel().astype(np.int64)
+                        labels_present = (np.flatnonzero(counts[1:]) + 1).tolist()
+                        return counts, labels_present
+
+                # Non-contiguous uint8/uint16 slice/volume: iterate outer axis in small chunks
+                counts = np.zeros(n_bins, dtype=np.int64)
+                n_outer = mask_data.shape[0]
+                step = max(1, min(32, n_outer))
+                for i0 in range(0, n_outer, step):
+                    chunk = np.ascontiguousarray(mask_data[i0 : i0 + step])
+                    c2d = chunk.reshape(-1, chunk.shape[-1]) if chunk.ndim >= 2 else chunk.reshape(-1, 1)
+                    h = cv2.calcHist([c2d], [0], None, [n_bins], [0, n_bins])
+                    counts += h.ravel().astype(np.int64)
+                labels_present = (np.flatnonzero(counts[1:]) + 1).tolist()
+                return counts, labels_present
+
+            # Chunked bincount for int32/int64/float arrays (keeps scratch memory bounded)
+            total_counts = None
+            n_outer = mask_data.shape[0]
+            step = max(1, min(32, n_outer))
+            for i0 in range(0, n_outer, step):
+                chunk = mask_data[i0 : i0 + step].ravel()
+                if not np.issubdtype(chunk.dtype, np.integer):
+                    chunk = np.nan_to_num(chunk).round().astype(np.int32)
+                if chunk.dtype.kind in ("i", "f") and np.any(chunk < 0):
+                    chunk = np.maximum(chunk, 0)
+                bc = np.bincount(chunk)
+                if total_counts is None:
+                    total_counts = bc.astype(np.int64, copy=True)
+                else:
+                    if len(bc) > len(total_counts):
+                        grown = np.zeros(len(bc), dtype=np.int64)
+                        grown[: len(total_counts)] = total_counts
+                        total_counts = grown
+                    total_counts[: len(bc)] += bc
+            if total_counts is None:
+                return np.zeros(0, dtype=np.int64), []
+            labels_present = (np.flatnonzero(total_counts[1:]) + 1).tolist() if len(total_counts) > 1 else []
+            return total_counts, labels_present
         except Exception:
             unique_vals, u_counts = np.unique(mask_data, return_counts=True)
             counts_map = dict(zip(unique_vals.tolist(), u_counts.tolist()))
@@ -143,7 +198,7 @@ class StatsLoggerMixin:
             if not getattr(self, "_vol_empty_label", None) or not self._vol_empty_label.winfo_exists():
                 self._vol_empty_label = ctk.CTkLabel(
                     self.vol_scroll_frame,
-                    text="No foreground labels segmented yet.\nDraw with Brush, Bucket, Poly, or Wand.",
+                    text="No foreground labels segmented yet.\nDraw with Paint, Fill, Draw, or RG.",
                     font=("Arial", 11),
                     text_color="#6e7681",
                     justify="center",

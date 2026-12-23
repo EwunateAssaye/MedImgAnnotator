@@ -2,7 +2,8 @@
 Object Detection (ObDet) bounding-box rendering and YOLO/JSON export helpers.
 """
 
-from medimg_annotator.imports import cv2, Image, json, np, os
+from medimg_annotator import imports as _imp
+from medimg_annotator.imports import Image, json, np, os
 
 from medimg_annotator.core.image_io import write_universal_image
 
@@ -49,6 +50,7 @@ def burn_bounding_box_on_image(
       - annotated_volume: 3D or 2D array with bounding box(es) burned in on the active slice.
     """
     boxes = _normalize_boxes(boxes, bbox, slice_idx, axis, label_text)
+    cv2 = _imp.cv2
     is_2d = (
         (format_info and format_info.get("is_2d", False))
         or (image_data.ndim == 2)

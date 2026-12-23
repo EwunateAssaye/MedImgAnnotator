@@ -3,7 +3,8 @@ Hybrid Deformable Registration (Fast Symmetric Forces Demons) + Co-Moving
 Signed Distance Map (SDM) 3D Multi-Slice Mask Interpolation Engine.
 """
 
-from medimg_annotator.imports import cv2, messagebox, np, re, scipy_ndimage
+from medimg_annotator import imports as _imp
+from medimg_annotator.imports import messagebox, np, re
 
 def _get_centroid(sdm_arr):
     """Return (row, col) centroid of positive SDM region or peak distance point."""
@@ -14,8 +15,11 @@ def _get_centroid(sdm_arr):
     ys, xs = np.where(m)
     return np.array([float(ys.mean()), float(xs.mean())])
 
-def _shift2d(arr, dy_dx, rw, rh, border_mode=cv2.BORDER_REPLICATE):
+def _shift2d(arr, dy_dx, rw, rh, border_mode=None):
     """Translate a 2D array by (dy, dx) using bilinear OpenCV warping."""
+    cv2 = _imp.cv2
+    if border_mode is None:
+        border_mode = cv2.BORDER_REPLICATE
     M = np.float32([[1.0, 0.0, float(dy_dx[1])], [0.0, 1.0, float(dy_dx[0])]])
     return cv2.warpAffine(arr, M, (rw, rh), flags=cv2.INTER_LINEAR, borderMode=border_mode, borderValue=0.0)
 
@@ -29,6 +33,7 @@ class SliceInterpolationMixin:
             return -np.ones(m.shape, dtype=np.float32) * 1e4
         if np.all(m):
             return np.ones(m.shape, dtype=np.float32) * 1e4
+        scipy_ndimage = _imp.scipy_ndimage
         d_in = scipy_ndimage.distance_transform_edt(m, sampling=(spacing[1], spacing[0]))
         d_out = scipy_ndimage.distance_transform_edt(~m, sampling=(spacing[1], spacing[0]))
         return (d_in - d_out).astype(np.float32)
@@ -53,6 +58,7 @@ class SliceInterpolationMixin:
         search = fixed_arr[sy0:sy1, sx0:sx1]
         if search.shape[0] <= tmpl.shape[0] or search.shape[1] <= tmpl.shape[1] or np.std(search) < 1e-4:
             return 0.0, 0.0
+        cv2 = _imp.cv2
         res = cv2.matchTemplate(search, tmpl, cv2.TM_CCOEFF_NORMED)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
         if max_val < 0.25:
@@ -65,6 +71,7 @@ class SliceInterpolationMixin:
     def _register_slices(self, f_arr, m_arr, cur_sdm_arr=None, max_reg_dim=112):
         """Coarse-to-fine Fast Symmetric Forces Demons deformable registration in 2D."""
         h, w = f_arr.shape
+        cv2 = _imp.cv2
         if np.std(f_arr) < 1e-5 or np.std(m_arr) < 1e-5:
             return np.zeros((h, w), dtype=np.float32), np.zeros((h, w), dtype=np.float32)
 
@@ -145,6 +152,7 @@ class SliceInterpolationMixin:
 
     def _propagate_sdm(self, imgs, sdm0_arr, order, grid_x, grid_y, band_mm=5.0):
         """Propagate an SDM along a slice sequence using chained Demons deformation."""
+        cv2 = _imp.cv2
         out = {order[0]: (sdm0_arr, 1.0)}
         cur_arr, prev, conf = sdm0_arr, order[0], 1.0
         for step_idx, k in enumerate(order[1:]):
@@ -169,6 +177,7 @@ class SliceInterpolationMixin:
 
     def _fast_sdm_interp(self, m1, m2, z1, z2):
         """Perform pure Signed Distance Map shape interpolation between two key slices."""
+        scipy_ndimage = _imp.scipy_ndimage
 
         def get_sdt(mask_2d):
             m = mask_2d.astype(bool) if isinstance(mask_2d, np.ndarray) else np.asarray(mask_2d, dtype=bool)
@@ -231,6 +240,7 @@ class SliceInterpolationMixin:
         x_min, x_max = max(0, x_idx.min() - pad), min(w, x_idx.max() + pad)
 
         try:
+            cv2 = _imp.cv2
             sitk_spacing = self._get_2d_slice_spacing()
             sub_imgs = {k: slice_imgs[k][y_min:y_max, x_min:x_max].astype(np.float32) for k in range(z1, z2 + 1)}
             sub_m1 = m1[y_min:y_max, x_min:x_max]

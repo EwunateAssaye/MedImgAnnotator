@@ -6,6 +6,7 @@ environments, pre-flight dependency checks, and isolated subprocess launching.
 
 from medimg_annotator.imports import (
     ctk,
+    ctypes,
     filedialog,
     messagebox,
     os,
@@ -15,10 +16,66 @@ from medimg_annotator.imports import (
 )
 
 from medimg_annotator.core import plugin_runner as pr
+from medimg_annotator.core import totalsegmentator_plugin as ts
 
 
 class PluginManagerMixin:
     """Provides the Plugin Manager dialog for installing, managing isolated environments, and running plugins."""
+
+    @staticmethod
+    def _bring_window_to_front(win):
+        """
+        Raise a top-level popup cleanly above sibling windows (e.g. Plugin Manager)
+        after CustomTkinter's 10ms Windows dark-titlebar focus restore completes,
+        without topmost flashing or interfering with user minimize/taskbar control.
+        """
+        def _raise_now():
+            try:
+                if not win.winfo_exists():
+                    return
+                if win.state() == "iconic":
+                    return
+                win.lift()
+                win.focus_force()
+                if os.name == "nt":
+                    hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+                    ctypes.windll.user32.BringWindowToTop(hwnd)
+                    ctypes.windll.user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+
+        try:
+            win.deiconify()
+            win.lift()
+            win.focus_force()
+            # Run once at 35ms (strictly after CTkToplevel's 5ms deiconify + 10ms old-focus restore)
+            win.after(35, _raise_now)
+        except Exception:
+            pass
+
+    def open_totalsegmentator_dialog(self, auto_start_install=False, on_status_change=None):
+        """Open or focus the MITK-style TotalSegmentator AI segmentation plugin dialog."""
+        from medimg_annotator.ui.totalsegmentator_dialog import TotalSegmentatorDialog
+
+        existing = getattr(self, "totalseg_dialog", None)
+        if existing is not None and existing.winfo_exists():
+            if on_status_change is not None:
+                existing.on_status_change = on_status_change
+            existing.refresh_status()
+            self._bring_window_to_front(existing)
+            if auto_start_install and not existing._busy and not (existing._status and existing._status.get("installed")):
+                existing._start_install()
+            return existing
+
+        dlg = TotalSegmentatorDialog(
+            editor=self,
+            plugin_dir=pr.get_plugin_dir(),
+            on_status_change=on_status_change,
+            auto_start_install=auto_start_install,
+        )
+        self.totalseg_dialog = dlg
+        self._bring_window_to_front(dlg)
+        return dlg
 
     def _build_plugin_context_env(self):
         """Collect current image/mask/output workstation paths for child plugin processes."""
@@ -55,11 +112,7 @@ class PluginManagerMixin:
     def manage_plugins(self):
         """Open or focus the workstation Plugin Manager dialog."""
         if hasattr(self, "plugin_dialog") and self.plugin_dialog is not None and self.plugin_dialog.winfo_exists():
-            self.plugin_dialog.deiconify()
-            self.plugin_dialog.lift()
-            self.plugin_dialog.focus()
-            if hasattr(self.plugin_dialog, "_refresh_func"):
-                self.plugin_dialog._refresh_func()
+            self._bring_window_to_front(self.plugin_dialog)
             return
 
         plugin_dir = pr.get_plugin_dir()
@@ -69,16 +122,38 @@ class PluginManagerMixin:
         dialog.title("Plugin Manager")
         dialog.geometry("820x580")
         dialog.minsize(740, 480)
-        dialog.transient(self)
+        self._bring_window_to_front(dialog)
 
         state = {"busy_install": False, "last_entries": []}
+        ui_lock = threading.Lock()
+        ui_queue = []
 
         def _ui(fn):
+            with ui_lock:
+                ui_queue.append(fn)
+
+        def _drain_ui():
+            try:
+                if not dialog.winfo_exists():
+                    return
+            except Exception:
+                return
+            with ui_lock:
+                batch = ui_queue[:]
+                ui_queue.clear()
+            for fn in batch:
+                try:
+                    if dialog.winfo_exists():
+                        fn()
+                except Exception:
+                    pass
             try:
                 if dialog.winfo_exists():
-                    dialog.after(0, lambda: fn() if dialog.winfo_exists() else None)
+                    dialog.after(40, _drain_ui)
             except Exception:
                 pass
+
+        dialog.after(40, _drain_ui)
 
         # Header
         ctk.CTkLabel(dialog, text="Workstation Plugin Manager", font=("Segoe UI", 15, "bold")).pack(pady=(12, 2))
@@ -136,6 +211,12 @@ class PluginManagerMixin:
                 if not log_frame.winfo_ismapped():
                     show_log()
                 log_box.insert(tk.END, f"{line}\n")
+                try:
+                    n_lines = int(log_box.index("end-1c").split(".")[0])
+                    if n_lines > 2200:
+                        log_box.delete("1.0", f"{n_lines - 1800}.0")
+                except Exception:
+                    pass
                 log_box.see(tk.END)
 
             _ui(_do)
@@ -181,7 +262,11 @@ class PluginManagerMixin:
                     )
                     if ok:
                         set_status(f"✓ Environment ready for {label}", "#2fa572")
-                        _ui(lambda: refresh_list(status_override=f"✓ Isolated environment ready for {label}"))
+                        _ui(
+                            lambda: refresh_list(
+                                status_override=f"✓ Isolated environment ready for {label}", force_rescan=True
+                            )
+                        )
                         if on_success:
                             _ui(lambda py=venv_py: on_success(py))
                         else:
@@ -339,32 +424,151 @@ class PluginManagerMixin:
                 return
             try:
                 pr.uninstall_plugin(target_p, plugin_dir)
-                refresh_list(status_override=f"Removed plugin '{display_name}'.")
+                refresh_list(status_override=f"Removed plugin '{display_name}'.", force_rescan=True)
             except Exception as exc:
                 messagebox.showerror("Remove Error", f"Could not remove plugin:\n{exc}", parent=dialog)
 
-        def populate_ui(entries, status_override=None):
+        def handle_remove_totalseg():
+            ans = messagebox.askyesno(
+                "Remove TotalSegmentator Plugin?",
+                f"Remove TotalSegmentator and its isolated environment (.venv)?\n\n"
+                f"{ts.get_totalseg_plugin_root(plugin_dir)}\n\n"
+                "This only deletes files inside MedImgAnnotator_Plugins and will not affect the main app.",
+                parent=dialog,
+            )
+            if not ans:
+                return
+            try:
+                ts.uninstall_totalsegmentator(plugin_dir)
+                refresh_list(status_override="Removed TotalSegmentator plugin.", force_rescan=True)
+            except Exception as exc:
+                messagebox.showerror("Remove Error", f"Could not remove TotalSegmentator:\n{exc}", parent=dialog)
+
+        def populate_ui(entries, ts_status=None, status_override=None):
             if not dialog.winfo_exists():
                 return
             state["last_entries"] = entries
             for widget in scroll_frame.winfo_children():
                 widget.destroy()
 
+            ts_installed = bool(ts_status and ts_status.get("installed"))
+            total_installed = len(entries) + (1 if ts_installed else 0)
             if status_override:
                 lbl_status.configure(text=status_override, text_color="#2fa572")
             else:
                 lbl_status.configure(
-                    text=f"Found {len(entries)} plugin(s) in {plugin_dir}",
+                    text=f"{total_installed} installed plugin(s) in {plugin_dir}",
                     text_color="#8a94a0",
                 )
+
+            # Featured MITK-style TotalSegmentator AI Plugin Card
+            ts_card = ctk.CTkFrame(
+                scroll_frame,
+                fg_color="#1d2630",
+                corner_radius=8,
+                border_width=1,
+                border_color="#2e4a66",
+            )
+            ts_card.pack(fill=tk.X, pady=(4, 8), padx=4)
+
+            ts_info = ctk.CTkFrame(ts_card, fg_color="transparent")
+            ts_info.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10, pady=8)
+
+            ctk.CTkLabel(
+                ts_info,
+                text="TotalSegmentator  [AI Multi-Organ Segmentation Plugin]",
+                anchor="w",
+                font=("Segoe UI", 11, "bold"),
+                text_color="#e8f1fb",
+            ).pack(fill=tk.X)
+
+            hw_summary = (ts_status or {}).get("hardware", {}).get("summary", "CPU")
+            if ts_installed:
+                accel = (
+                    f"CUDA GPU ({ts_status.get('gpu_name') or 'GPU'})"
+                    if ts_status.get("cuda_available")
+                    else ("Apple MPS" if ts_status.get("mps_available") else "CPU")
+                )
+                ver_tag = f"v{ts_status['version']} • " if ts_status.get("version") else ""
+                ts_sub = f"✓ Installed ({ver_tag}Isolated .venv) • {accel} • 117 CT / 50 MRI structures"
+                ts_sub_color = "#2fa572"
+            else:
+                ts_sub = f"Not Installed • 1-Click Isolated Setup (.venv) • Detected: {hw_summary}"
+                ts_sub_color = "#f0ad4e"
+
+            ctk.CTkLabel(
+                ts_info,
+                text=ts_sub,
+                anchor="w",
+                font=("Segoe UI", 9),
+                text_color=ts_sub_color,
+            ).pack(fill=tk.X)
+
+            ts_btns = ctk.CTkFrame(ts_card, fg_color="transparent")
+            ts_btns.pack(side=tk.RIGHT, padx=8, pady=8)
+
+            if ts_installed:
+                ctk.CTkButton(
+                    ts_btns,
+                    text="Use TotalSegmentator",
+                    width=145,
+                    height=28,
+                    fg_color="#1f6aa5",
+                    hover_color="#144870",
+                    font=("Segoe UI", 10, "bold"),
+                    command=lambda: self.open_totalsegmentator_dialog(
+                        auto_start_install=False, on_status_change=refresh_list
+                    ),
+                ).pack(side=tk.LEFT, padx=2)
+                ctk.CTkButton(
+                    ts_btns,
+                    text="Remove",
+                    width=62,
+                    height=28,
+                    fg_color="#5c2b2b",
+                    hover_color="#8c2f2f",
+                    command=handle_remove_totalseg,
+                ).pack(side=tk.LEFT, padx=2)
+            else:
+                ctk.CTkButton(
+                    ts_btns,
+                    text="1-Click Install",
+                    width=112,
+                    height=28,
+                    fg_color="#2e7d32",
+                    hover_color="#1b5e20",
+                    font=("Segoe UI", 10, "bold"),
+                    command=lambda: self.open_totalsegmentator_dialog(
+                        auto_start_install=True, on_status_change=refresh_list
+                    ),
+                ).pack(side=tk.LEFT, padx=2)
+                ctk.CTkButton(
+                    ts_btns,
+                    text="Options",
+                    width=66,
+                    height=28,
+                    fg_color="#3a3f45",
+                    hover_color="#4c5259",
+                    command=lambda: self.open_totalsegmentator_dialog(
+                        auto_start_install=False, on_status_change=refresh_list
+                    ),
+                ).pack(side=tk.LEFT, padx=2)
+
+            ctk.CTkLabel(
+                scroll_frame,
+                text=f"Custom Plugins ({len(entries)})",
+                anchor="w",
+                font=("Segoe UI", 10, "bold"),
+                text_color="#8a94a0",
+            ).pack(fill=tk.X, padx=6, pady=(2, 2))
 
             if not entries:
                 ctk.CTkLabel(
                     scroll_frame,
-                    text="No plugins installed.\nUse 'Install File / Zip' or 'Install Folder' to add isolated plugins.",
+                    text="No custom plugins installed yet.\nUse 'Install File / Zip' or 'Install Folder' to add more isolated plugins.",
                     text_color="gray",
-                    font=("Segoe UI", 11),
-                ).pack(pady=40)
+                    font=("Segoe UI", 10),
+                ).pack(pady=24)
                 return
 
             for entry in entries:
@@ -450,21 +654,78 @@ class PluginManagerMixin:
                 btn_rm.pack(side=tk.LEFT, padx=2)
                 btn_rm.configure(command=lambda tp=full_path, nm=file_name: handle_remove_plugin(tp, nm))
 
-        def refresh_list(status_override=None):
+        def refresh_list(status_override=None, force_rescan=False):
             os.makedirs(plugin_dir, exist_ok=True)
+
+            # Fast path: render previously installed plugins immediately from disk cache (zero subprocesses!)
+            if not force_rescan:
+                entries, uncached, has_cache = pr.get_cached_custom_plugins(
+                    plugin_dir,
+                    skip_predicate=lambda p: ts.is_totalseg_plugin_path(p, plugin_dir=plugin_dir),
+                )
+                ts_cached = ts.get_cached_totalseg_status(plugin_dir)
+
+                if ts_cached is not None and has_cache and not uncached:
+                    populate_ui(entries, ts_cached, status_override)
+                    return
+
+                # Show everything already known right away so the user never stares at a blank "Scanning..." screen
+                if ts_cached is not None or entries:
+                    populate_ui(entries, ts_cached, status_override or "Checking newly added plugin(s)...")
+                else:
+                    if not status_override:
+                        lbl_status.configure(text="Initial plugin check (cached for instant future opens)...", text_color="#1f6aa5")
+                    for widget in scroll_frame.winfo_children():
+                        widget.destroy()
+                    ctk.CTkLabel(scroll_frame, text="Loading installed plugins...", text_color="gray").pack(pady=40)
+
+                def _partial_probe_worker():
+                    ts_st = ts_cached
+                    if ts_st is None:
+                        try:
+                            ts_st = ts.get_totalseg_status(plugin_dir, use_cache=False)
+                        except Exception as ts_err:
+                            print(f"TotalSegmentator status check note: {ts_err}")
+                    try:
+                        if uncached:
+                            host_py = get_interpreter_cached()
+                            probe_cache = {}
+                            for entry in uncached:
+                                specs = entry["deps"].get("pip_specs", [])
+                                if specs:
+                                    interp = pr.get_plugin_interpreter(
+                                        entry["full_path"], default_interpreter=host_py, plugin_dir=plugin_dir
+                                    )
+                                    cache_key = (interp, tuple(specs))
+                                    if cache_key not in probe_cache:
+                                        probe_cache[cache_key] = pr.check_missing_packages(interp, specs).get("missing", [])
+                                    entry["missing"] = probe_cache[cache_key]
+                        pr.save_custom_plugins_cache(plugin_dir, entries)
+                    except Exception as e:
+                        print(f"Plugin cache update note: {e}")
+                    _ui(lambda: populate_ui(entries, ts_st, status_override))
+
+                threading.Thread(target=_partial_probe_worker, daemon=True).start()
+                return
+
+            # Full rescan (explicit Refresh button or right after Install / Remove / Setup Env)
             if not status_override:
-                lbl_status.configure(text="Scanning plugins and checking environments...", text_color="#1f6aa5")
-            for widget in scroll_frame.winfo_children():
-                widget.destroy()
-            ctk.CTkLabel(scroll_frame, text="Scanning installed plugins...", text_color="gray").pack(pady=40)
+                lbl_status.configure(text="Refreshing plugins and checking environments...", text_color="#1f6aa5")
 
             def _scan_worker():
                 entries = []
+                ts_status = None
+                try:
+                    ts_status = ts.get_totalseg_status(plugin_dir, use_cache=False)
+                except Exception as ts_err:
+                    print(f"TotalSegmentator status check note: {ts_err}")
                 try:
                     runnables = pr.scan_plugins(plugin_dir)
                     host_py = get_interpreter_cached()
                     probe_cache = {}
                     for file_name, full_path, rel_path in runnables:
+                        if ts.is_totalseg_plugin_path(full_path, plugin_dir=plugin_dir):
+                            continue
                         is_py = full_path.lower().endswith(".py")
                         plugin_root = pr.get_plugin_root_dir(full_path, plugin_dir=plugin_dir)
                         has_venv = pr.has_plugin_venv(full_path, plugin_dir=plugin_dir) if is_py else False
@@ -488,9 +749,10 @@ class PluginManagerMixin:
                                 "missing": missing,
                             }
                         )
+                    pr.save_custom_plugins_cache(plugin_dir, entries)
                 except Exception as e:
                     print(f"Plugin scan error: {e}")
-                _ui(lambda: populate_ui(entries, status_override))
+                _ui(lambda: populate_ui(entries, ts_status, status_override))
 
             threading.Thread(target=_scan_worker, daemon=True).start()
 
@@ -520,7 +782,11 @@ class PluginManagerMixin:
                     info = pr.install_plugin(selected_file, plugin_dir)
                     installed_root = info["installed_root"]
                     deps = info["deps"]
-                    _ui(lambda: refresh_list(status_override=f"✓ Installed '{base_name}' successfully!"))
+                    _ui(
+                        lambda: refresh_list(
+                            status_override=f"✓ Installed '{base_name}' successfully!", force_rescan=True
+                        )
+                    )
                     if deps.get("pip_specs"):
                         prompt_auto_dependency_setup(installed_root, deps, f"'{base_name}'")
                 except Exception as ex:
@@ -546,7 +812,11 @@ class PluginManagerMixin:
                     info = pr.install_plugin_folder(selected_dir, plugin_dir)
                     installed_root = info["installed_root"]
                     deps = info["deps"]
-                    _ui(lambda: refresh_list(status_override=f"✓ Installed folder '{folder_name}' successfully!"))
+                    _ui(
+                        lambda: refresh_list(
+                            status_override=f"✓ Installed folder '{folder_name}' successfully!", force_rescan=True
+                        )
+                    )
                     if deps.get("pip_specs"):
                         prompt_auto_dependency_setup(installed_root, deps, f"folder '{folder_name}'")
                 except Exception as ex:
@@ -580,8 +850,8 @@ class PluginManagerMixin:
             sub = ctk.CTkToplevel(dialog)
             sub.title("Install Python Library")
             sub.geometry("460x220")
-            sub.transient(dialog)
             sub.grab_set()
+            self._bring_window_to_front(sub)
 
             ctk.CTkLabel(
                 sub,
@@ -652,7 +922,7 @@ class PluginManagerMixin:
         ctk.CTkButton(
             bottom_layout,
             text="Refresh",
-            command=lambda: refresh_list(),
+            command=lambda: refresh_list(force_rescan=True),
             width=70,
             height=32,
             fg_color="#3a3f45",

@@ -2,6 +2,7 @@
 Slice navigation, throttled viewport rendering, LUT colorization, and tool parameter state.
 """
 
+from medimg_annotator import imports as _imp
 from medimg_annotator.imports import Image, np
 
 from medimg_annotator.core.config import LABEL_COLOR_MAP, default_color_name_for_label
@@ -55,6 +56,8 @@ class ViewControllerMixin:
         self.lbl_overlay.raw_points = []
         self.lbl_overlay.control_points = []
         self.lbl_overlay.drawing_new = False
+        if hasattr(self.lbl_overlay, "clear_rg_preview"):
+            self.lbl_overlay.clear_rg_preview(redraw=False)
         self.update_views()
 
     def _finish_slicing(self):
@@ -139,8 +142,11 @@ class ViewControllerMixin:
         self.record_user_activity()
         try:
             val = float(self.spin_brush_var.get())
-            if val > 0:
-                self.brush_size = val
+            if np.isfinite(val) and val > 0:
+                clamped = min(250.0, max(0.5, val))
+                self.brush_size = clamped
+                if clamped != val:
+                    self.spin_brush_var.set(str(clamped))
                 self.lbl_overlay.update_overlays_only()
         except ValueError:
             pass
@@ -149,8 +155,11 @@ class ViewControllerMixin:
         self.record_user_activity()
         try:
             val = float(self.spin_wand_tol_var.get())
-            if val >= 0:
-                self.wand_tolerance = val
+            if np.isfinite(val) and val >= 0:
+                clamped = min(1e7, val)
+                self.wand_tolerance = clamped
+                if clamped != val:
+                    self.spin_wand_tol_var.set(str(clamped))
         except ValueError:
             pass
 
@@ -159,7 +168,10 @@ class ViewControllerMixin:
         try:
             val = int(self.spin_wand_bound_var.get())
             if val > 0:
-                self.wand_limit = val
+                clamped = min(4096, max(1, val))
+                self.wand_limit = clamped
+                if clamped != val:
+                    self.spin_wand_bound_var.set(str(clamped))
         except ValueError:
             pass
 
@@ -167,11 +179,34 @@ class ViewControllerMixin:
         """Switch segmentation tool and toggle parameter controls accordingly."""
         self.record_user_activity()
         self.tool_mode = self.tool_var.get()
-        self.check_poly_auto.configure(state="normal" if self.tool_mode == "freehand" else "disabled")
-        wand_state = "normal" if self.tool_mode == "wand" else "disabled"
-        self.spin_wand_tol.configure(state=wand_state)
-        self.spin_wand_bound.configure(state=wand_state)
+        is_draw = self.tool_mode in ("draw", "freehand")
+        draw_state = "normal" if is_draw else "disabled"
+        self.check_poly_auto.configure(state=draw_state)
+        if hasattr(self, "combo_draw_action"):
+            self.combo_draw_action.configure(state=draw_state)
+        rg_state = "normal" if self.tool_mode in ("rg", "wand") else "disabled"
+        self.spin_wand_tol.configure(state=rg_state)
+        self.spin_wand_bound.configure(state=rg_state)
+        if self.tool_mode not in ("rg", "wand") and hasattr(self.lbl_overlay, "clear_rg_preview"):
+            self.lbl_overlay.clear_rg_preview(redraw=False)
         self.lbl_overlay.update_overlays_only()
+
+    def handle_escape_key(self, event=None):
+        """Cancel active Draw/RG drag operation or clear active RG cutline barriers."""
+        canvas = getattr(self, "lbl_overlay", None)
+        if canvas is None:
+            return
+        if getattr(canvas, "drawing_new", False):
+            canvas.drawing_new = False
+            canvas.raw_points = []
+            canvas.control_points = []
+            canvas.update_overlays_only()
+            return
+        if getattr(canvas, "_rg_dragging", False) or getattr(canvas, "_rg_drawing_cutline", False):
+            canvas.cancel_rg_operation()
+            return
+        if self.tool_mode in ("rg", "wand") and hasattr(self, "clear_rg_cutlines"):
+            self.clear_rg_cutlines()
 
     def update_views(self):
         """Update main overlay canvas and preview mask-only canvas with LUT caching."""
@@ -202,7 +237,7 @@ class ViewControllerMixin:
             else:
                 adjusted = slice_raw
 
-            self._cached_img_slice = np.ascontiguousarray(np.flipud(np.rot90(adjusted)))
+            self._cached_img_slice = np.ascontiguousarray(adjusted.T)
             if self._cached_img_slice.dtype != np.uint8:
                 s8 = (
                     (self._cached_img_slice >> 8).astype(np.uint8)
@@ -225,7 +260,7 @@ class ViewControllerMixin:
         else:
             mask_slice_raw = self.mask_data[self.current_slice, :, :]
 
-        mask_slice = np.ascontiguousarray(np.flipud(np.rot90(mask_slice_raw)))
+        mask_slice = np.ascontiguousarray(mask_slice_raw.T)
         h, w = img_slice_8.shape
 
         if not np.any(mask_slice):
@@ -242,8 +277,12 @@ class ViewControllerMixin:
         inv_alpha = 255 - alpha
         is_multi = bool(self.multilabel_var.get())
 
-        counts = np.bincount(mask_slice.ravel())
-        available_labels = (np.flatnonzero(counts[1:]) + 1).tolist()
+        if mask_slice.dtype == np.uint8:
+            hist = _imp.cv2.calcHist([mask_slice], [0], None, [256], [0, 256]).ravel()
+            available_labels = (np.flatnonzero(hist[1:]) + 1).tolist()
+        else:
+            counts = np.bincount(mask_slice.ravel())
+            available_labels = (np.flatnonzero(counts[1:]) + 1).tolist()
         max_label_val = available_labels[-1] if available_labels else 0
 
         if is_multi:

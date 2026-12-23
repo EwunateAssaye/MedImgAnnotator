@@ -1,5 +1,6 @@
 # imprep/modules/app_04_modality_sorter.py
-from medimg_annotator.imports import ctk, filedialog, messagebox, os, pd, re, shutil, threading, tk
+from medimg_annotator import imports as _imp
+from medimg_annotator.imports import ctk, filedialog, messagebox, os, re, shutil, threading, tk
 
 from medimg_annotator.imprep.base import ui_call
 from medimg_annotator.imprep.config import COLORS, FONTS
@@ -84,7 +85,7 @@ class ModalitySorterFrame(ctk.CTkFrame):
         ui_call(self, lambda m=message: (self.log_box.insert("end", m + "\n"), self.log_box.see("end")))
 
     def sanitize_string(self, text):
-        if pd.isna(text):
+        if text is None or _imp.pd.isna(text):
             return ""
         return re.sub(r"[^a-z0-9]", "", str(text).lower())
 
@@ -105,6 +106,7 @@ class ModalitySorterFrame(ctk.CTkFrame):
             csv_path = self.csv_file_var.get().strip()
 
         try:
+            pd = _imp.pd
             self.log(f"Loading metadata from {os.path.basename(csv_path)}...")
             if csv_path.lower().endswith((".xlsx", ".xls")):
                 df = pd.read_excel(csv_path)

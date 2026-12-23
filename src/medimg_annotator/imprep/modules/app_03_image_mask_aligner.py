@@ -1,8 +1,7 @@
 # imprep/modules/app_03_image_mask_aligner.py
+from medimg_annotator import imports as _imp
 from medimg_annotator.imports import (
     ctk,
-    Figure,
-    FigureCanvasTkAgg,
     filedialog,
     messagebox,
     nib,
@@ -14,7 +13,6 @@ from medimg_annotator.imports import (
 
 from medimg_annotator.imprep.config import COLORS, FONTS
 from medimg_annotator.imprep.base import (
-    build_nifti_header,
     get_out_name,
     natural_sort_key,
     normalize_preview_volume,
@@ -168,10 +166,10 @@ class ImageMaskAlignerFrame(ctk.CTkFrame):
         vis = ctk.CTkFrame(self, fg_color=COLORS["bg_dark"], corner_radius=8)
         vis.grid(row=0, column=1, sticky="nsew", padx=(5, 10), pady=10)
 
-        self.fig = Figure(figsize=(7, 5), dpi=100, facecolor=COLORS["plot_bg"])
+        self.fig = _imp.Figure(figsize=(7, 5), dpi=100, facecolor=COLORS["plot_bg"])
         self.ax = self.fig.add_subplot(111)
         self._style_ax()
-        self.canvas = FigureCanvasTkAgg(self.fig, master=vis)
+        self.canvas = _imp.FigureCanvasTkAgg(self.fig, master=vis)
         canvas_widget = self.canvas.get_tk_widget()
         canvas_widget.pack(fill="both", expand=True)
         canvas_widget.bind("<MouseWheel>", lambda e: self.step_slice(1 if getattr(e, 'delta', 0) > 0 else -1))

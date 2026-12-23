@@ -2,13 +2,11 @@
 Base classes for ImPrep NIfTI preprocessing modules, workbench RAM bridge, and batch runner.
 """
 
+from medimg_annotator import imports as _imp
 from medimg_annotator.imports import (
     ctk,
-    Figure,
-    FigureCanvasTkAgg,
     filedialog,
     messagebox,
-    nib,
     np,
     os,
     re,
@@ -54,8 +52,10 @@ def natural_sort_key(name):
 
 
 def normalize_preview_volume(data):
-    """Ensure preview arrays are 3D float32 without modifying valid 3D volumes unnecessarily."""
+    """Ensure preview arrays are finite 3D float32 without modifying valid 3D volumes unnecessarily."""
     arr = np.asarray(data, dtype=np.float32)
+    is_w = bool(getattr(getattr(arr, "flags", None), "writeable", False))
+    arr = np.nan_to_num(arr, copy=not is_w, nan=0.0, posinf=0.0, neginf=0.0)
     if arr.ndim > 3 and arr.shape[2] == 1 and arr.shape[3] > 1:
         arr = np.squeeze(arr, axis=2)
     while arr.ndim > 3:
@@ -252,13 +252,13 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
         self.vis_frame = ctk.CTkFrame(self, fg_color=COLORS["bg_dark"], corner_radius=8)
         self.vis_frame.grid(row=0, column=1, sticky="nsew", padx=(5, 10), pady=10)
 
-        self.fig = Figure(figsize=(7, 5), dpi=100, facecolor=COLORS["plot_bg"])
+        self.fig = _imp.Figure(figsize=(7, 5), dpi=100, facecolor=COLORS["plot_bg"])
         self.ax1 = self.fig.add_subplot(121)
         self.ax2 = self.fig.add_subplot(122)
         self._style_axes(self.ax1, "Input Volume")
         self._style_axes(self.ax2, "Processed Output")
 
-        self.canvas = FigureCanvasTkAgg(self.fig, master=self.vis_frame)
+        self.canvas = _imp.FigureCanvasTkAgg(self.fig, master=self.vis_frame)
         canvas_widget = self.canvas.get_tk_widget()
         canvas_widget.pack(fill="both", expand=True)
         canvas_widget.bind("<MouseWheel>", self._on_canvas_scroll)
@@ -423,7 +423,7 @@ class BaseNiftiTool(ImPrepVisMixin, ctk.CTkFrame):
 
     def _process_batch_file(self, in_path, out_path):
         """Load, transform, and save one NIfTI file during batch execution."""
-        nii = nib.load(in_path)
+        nii = _imp.nib.load(in_path)
         d, a = self.process_volume(nii.get_fdata(dtype=np.float32), nii.affine)
         self._save_nifti(d, a, nii.header, out_path, source_path=in_path)
 

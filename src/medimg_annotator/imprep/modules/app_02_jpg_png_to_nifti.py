@@ -1,4 +1,5 @@
 # imprep/modules/app_02_jpg_png_to_nifti.py
+from medimg_annotator import imports as _imp
 from medimg_annotator.imports import (
     Image,
     ctk,
@@ -8,7 +9,6 @@ from medimg_annotator.imports import (
     np,
     os,
     threading,
-    tifffile,
     tk,
 )
 
@@ -29,8 +29,8 @@ SUPPORTED_2D_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
 def _read_single_image_native(filepath):
     """Read a 2D image or multi-page TIFF preserving native bit-depth/dtype."""
     ext = os.path.splitext(filepath)[1].lower()
-    if ext in (".tif", ".tiff") and tifffile is not None:
-        return tifffile.imread(filepath)
+    if ext in (".tif", ".tiff") and _imp.tifffile is not None:
+        return _imp.tifffile.imread(filepath)
     with Image.open(filepath) as pil_img:
         return np.array(pil_img)
 
