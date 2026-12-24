@@ -480,14 +480,43 @@ class ToolbarBuilderMixin:
         )
         self.lbl_vol_voxinfo.pack(side=tk.RIGHT)
 
+        vol_total_row = ctk.CTkFrame(self.vol_panel, fg_color="transparent")
+        vol_total_row.pack(fill=tk.X, padx=8, pady=(0, 4))
+
         self.lbl_vol_total = ctk.CTkLabel(
-            self.vol_panel,
+            vol_total_row,
             text="Total: 0 voxels (0.00 mm³)",
             font=("Arial", 11, "bold"),
             text_color="#4daafc",
             anchor="w",
         )
-        self.lbl_vol_total.pack(fill=tk.X, padx=10, pady=(0, 4))
+        self.lbl_vol_total.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 4))
+
+        self.btn_vol_clear_all = ctk.CTkButton(
+            vol_total_row,
+            text="Clear All",
+            width=60,
+            height=20,
+            font=("Arial", 10, "bold"),
+            fg_color="#30363d",
+            hover_color="#3d444d",
+            state="disabled",
+            command=self.clear_vol_label_selection,
+        )
+        self.btn_vol_clear_all.pack(side=tk.RIGHT, padx=(2, 0))
+
+        self.btn_vol_select_all = ctk.CTkButton(
+            vol_total_row,
+            text="Select All",
+            width=64,
+            height=20,
+            font=("Arial", 10, "bold"),
+            fg_color="#1f6aa5",
+            hover_color="#144870",
+            state="disabled",
+            command=self.select_all_vol_labels,
+        )
+        self.btn_vol_select_all.pack(side=tk.RIGHT, padx=(2, 2))
 
         self.vol_scroll_frame = ctk.CTkScrollableFrame(self.vol_panel, fg_color="transparent")
         self.vol_scroll_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 2))

@@ -163,9 +163,11 @@ class StatsLoggerMixin:
 
         if self.mask_data is None:
             self.lbl_vol_voxinfo.configure(text="Voxel: N/A")
-            self.lbl_vol_total.configure(text="Total: No Data Loaded")
+            self._vol_base_total_str = "Total: No Data Loaded"
+            self.lbl_vol_total.configure(text=self._vol_base_total_str)
             self._clear_vol_scroll_frame()
             self._last_vol_stats_state = None
+            self._update_vol_selection_header()
             return
 
         dx, dy, dz = get_voxel_spacing_mm(self.header, self.affine)
@@ -199,8 +201,10 @@ class StatsLoggerMixin:
         if not labels_present:
             self._selected_vol_labels = set()
             self._vol_select_anchor = None
-            self.lbl_vol_total.configure(text="Total: 0 voxels (0.00 mm³)")
+            self._vol_base_total_str = "Total: 0 voxels (0.00 mm³)"
+            self.lbl_vol_total.configure(text=self._vol_base_total_str)
             self._clear_vol_scroll_frame()
+            self._update_vol_selection_header()
             if not getattr(self, "_vol_empty_label", None) or not self._vol_empty_label.winfo_exists():
                 self._vol_empty_label = ctk.CTkLabel(
                     self.vol_scroll_frame,
@@ -286,7 +290,8 @@ class StatsLoggerMixin:
                     w_dict["color_name"] = color_name
                 if "sel_var" in w_dict and bool(w_dict["sel_var"].get()) != is_selected:
                     w_dict["sel_var"].set(is_selected)
-                self._style_vol_row(w_dict, is_selected)
+                if w_dict.get("is_selected") != is_selected:
+                    self._style_vol_row(w_dict, is_selected)
             else:
                 row = ctk.CTkFrame(
                     self.vol_scroll_frame,
@@ -349,6 +354,7 @@ class StatsLoggerMixin:
                     "time": time_label,
                     "color_name": color_name,
                     "disp_name": disp_name,
+                    "is_selected": is_selected,
                 }
                 self._vol_row_widgets[l_id] = w_dict
                 self._bind_vol_row_events(l_id, w_dict)
@@ -358,6 +364,7 @@ class StatsLoggerMixin:
     @staticmethod
     def _style_vol_row(w_dict, is_selected):
         """Apply visual selected/unselected highlight styling to a Label Volumes row."""
+        w_dict["is_selected"] = bool(is_selected)
         frame = w_dict.get("frame")
         if frame is None or not frame.winfo_exists():
             return
@@ -390,24 +397,33 @@ class StatsLoggerMixin:
                     target.bind("<Button-2>", _on_right, add="+")
 
     def _update_vol_selection_header(self):
-        """Show selected label count in the Label Volumes header when rows are selected."""
-        base = getattr(self, "_vol_base_total_str", "")
-        if not base or not hasattr(self, "lbl_vol_total"):
-            return
+        """Sync selected label count and Select All / Clear All button states in Label Volumes header."""
+        total_labels = len(getattr(self, "_vol_labels_order", []))
         n_sel = len(getattr(self, "_selected_vol_labels", set()))
-        if n_sel > 0:
-            self.lbl_vol_total.configure(text=f"{base}  •  {n_sel} selected (Right-click to delete)")
-        else:
-            self.lbl_vol_total.configure(text=base)
+
+        base = getattr(self, "_vol_base_total_str", "")
+        if base and hasattr(self, "lbl_vol_total") and self.lbl_vol_total.winfo_exists():
+            if n_sel > 0:
+                self.lbl_vol_total.configure(text=f"{base}  •  {n_sel} selected")
+            else:
+                self.lbl_vol_total.configure(text=base)
+
+        btn_sel = getattr(self, "btn_vol_select_all", None)
+        if btn_sel is not None and btn_sel.winfo_exists():
+            btn_sel.configure(state="normal" if (total_labels > 0 and n_sel < total_labels) else "disabled")
+        btn_clr = getattr(self, "btn_vol_clear_all", None)
+        if btn_clr is not None and btn_clr.winfo_exists():
+            btn_clr.configure(state="normal" if n_sel > 0 else "disabled")
 
     def _sync_vol_row_selection_visuals(self):
-        """Synchronize all Label Volumes row checkboxes and highlight borders with `_selected_vol_labels`."""
+        """Incrementally sync only rows whose selection state changed (fast even with 80–117 labels)."""
         selected = getattr(self, "_selected_vol_labels", set())
         for lid, w_dict in getattr(self, "_vol_row_widgets", {}).items():
             is_sel = lid in selected
             if "sel_var" in w_dict and bool(w_dict["sel_var"].get()) != is_sel:
                 w_dict["sel_var"].set(is_sel)
-            self._style_vol_row(w_dict, is_sel)
+            if w_dict.get("is_selected") != is_sel:
+                self._style_vol_row(w_dict, is_sel)
         self._update_vol_selection_header()
 
     def _on_vol_row_checkbox_toggle(self, label_id, sel_var):
@@ -513,6 +529,12 @@ class StatsLoggerMixin:
                 label=f'Delete Label "{clicked_name}" (ID {clicked_label_id})',
                 command=lambda lid=clicked_label_id: self.delete_labels([lid]),
             )
+            if len(selected) >= 2:
+                sel_sorted = sorted(selected)
+                menu.add_command(
+                    label=f"Delete Selected Labels ({len(sel_sorted)} labels)",
+                    command=lambda ids=sel_sorted: self.delete_labels(ids),
+                )
             if others:
                 menu.add_command(
                     label=f'Keep Only "{clicked_name}" (Delete Other {len(others)})',
