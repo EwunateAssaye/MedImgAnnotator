@@ -664,6 +664,8 @@ class IOControllerMixin:
                 self.btn_obdet.configure(text="ObDet", fg_color="#1b5e20")
 
             self.setup_dimensions()
+            if hasattr(self, "_reset_label_selection_state"):
+                self._reset_label_selection_state()
             self.update_views()
             self.update_volume_stats()
             self.update_nav_buttons()
@@ -778,6 +780,8 @@ class IOControllerMixin:
             self.mask_data = np.zeros(self.img_data.shape, dtype=np.uint8)
 
         self.setup_dimensions()
+        if hasattr(self, "_reset_label_selection_state"):
+            self._reset_label_selection_state()
         self.set_loaded_status()
         self.lbl_file_info.configure(text=f"[ImPrep] {name[:18]}", text_color="#00ffcc")
         self.update_views()

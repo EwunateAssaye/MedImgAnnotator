@@ -175,6 +175,10 @@ class StatsLoggerMixin:
         counts, labels_present = self._bincount_positive_labels(self.mask_data)
         is_multi = bool(self.multilabel_var.get())
 
+        # Sync restored labels (e.g. after Undo) back into the Multi-label dropdown and restore backed-up names
+        if labels_present:
+            self._ensure_labels_in_multilabel_list(labels_present)
+
         state_sig = (
             id(self.mask_data),
             tuple(
@@ -193,6 +197,8 @@ class StatsLoggerMixin:
         self._last_vol_stats_state = state_sig
 
         if not labels_present:
+            self._selected_vol_labels = set()
+            self._vol_select_anchor = None
             self.lbl_vol_total.configure(text="Total: 0 voxels (0.00 mm³)")
             self._clear_vol_scroll_frame()
             if not getattr(self, "_vol_empty_label", None) or not self._vol_empty_label.winfo_exists():
@@ -221,12 +227,19 @@ class StatsLoggerMixin:
             if total_cm3 >= 1.0
             else f"Total: {total_vox:,} voxels ({total_mm3:.1f} mm³)"
         )
-        self.lbl_vol_total.configure(text=total_str)
+        self._vol_base_total_str = total_str
 
         if not hasattr(self, "_vol_row_widgets"):
             self._vol_row_widgets = {}
+        if not hasattr(self, "_selected_vol_labels") or self._selected_vol_labels is None:
+            self._selected_vol_labels = set()
 
         current_lids = set(labels_present)
+        self._vol_labels_order = list(labels_present)
+        self._selected_vol_labels.intersection_update(current_lids)
+        if getattr(self, "_vol_select_anchor", None) not in current_lids:
+            self._vol_select_anchor = None
+
         for old_lid in list(self._vol_row_widgets.keys()):
             if old_lid not in current_lids:
                 try:
@@ -259,19 +272,45 @@ class StatsLoggerMixin:
 
             active_time_sec = self.active_annotation_times.get(cur_img_name, {}).get(l_id, 0.0) if cur_img_name else 0.0
             time_str = self.format_active_time(active_time_sec)
+            is_selected = l_id in self._selected_vol_labels
 
             if l_id in self._vol_row_widgets and self._vol_row_widgets[l_id]["frame"].winfo_exists():
                 w_dict = self._vol_row_widgets[l_id]
                 w_dict["name"].configure(text=disp_name)
                 w_dict["stats"].configure(text=stats_str)
+                w_dict["disp_name"] = disp_name
                 if "time" in w_dict and w_dict["time"].winfo_exists():
                     w_dict["time"].configure(text=f"⏱ {time_str}")
                 if w_dict.get("color_name") != color_name:
                     w_dict["badge"].configure(fg_color=hex_color, text_color=badge_text_color)
                     w_dict["color_name"] = color_name
+                if "sel_var" in w_dict and bool(w_dict["sel_var"].get()) != is_selected:
+                    w_dict["sel_var"].set(is_selected)
+                self._style_vol_row(w_dict, is_selected)
             else:
-                row = ctk.CTkFrame(self.vol_scroll_frame, fg_color="#212427", corner_radius=5)
+                row = ctk.CTkFrame(
+                    self.vol_scroll_frame,
+                    fg_color="#1d3852" if is_selected else "#212427",
+                    corner_radius=5,
+                    border_width=1 if is_selected else 0,
+                    border_color="#4daafc",
+                )
                 row.pack(fill=tk.X, padx=2, pady=2)
+
+                sel_var = tk.BooleanVar(value=is_selected)
+                chk_sel = ctk.CTkCheckBox(
+                    row,
+                    text="",
+                    variable=sel_var,
+                    width=18,
+                    height=18,
+                    checkbox_width=14,
+                    checkbox_height=14,
+                    corner_radius=3,
+                    border_width=1,
+                    command=lambda lid=l_id, v=sel_var: self._on_vol_row_checkbox_toggle(lid, v),
+                )
+                chk_sel.pack(side=tk.LEFT, padx=(6, 2), pady=4)
 
                 badge = ctk.CTkLabel(
                     row,
@@ -283,7 +322,7 @@ class StatsLoggerMixin:
                     width=24,
                     height=20,
                 )
-                badge.pack(side=tk.LEFT, padx=(6, 8), pady=4)
+                badge.pack(side=tk.LEFT, padx=(2, 8), pady=4)
 
                 name_label = ctk.CTkLabel(
                     row, text=disp_name, font=("Arial", 11, "bold"), anchor="w", text_color="#e6edf3"
@@ -300,14 +339,347 @@ class StatsLoggerMixin:
                 )
                 stats_label.pack(side=tk.RIGHT, padx=(2, 4))
 
-                self._vol_row_widgets[l_id] = {
+                w_dict = {
                     "frame": row,
+                    "checkbox": chk_sel,
+                    "sel_var": sel_var,
                     "badge": badge,
                     "name": name_label,
                     "stats": stats_label,
                     "time": time_label,
                     "color_name": color_name,
+                    "disp_name": disp_name,
                 }
+                self._vol_row_widgets[l_id] = w_dict
+                self._bind_vol_row_events(l_id, w_dict)
+
+        self._update_vol_selection_header()
+
+    @staticmethod
+    def _style_vol_row(w_dict, is_selected):
+        """Apply visual selected/unselected highlight styling to a Label Volumes row."""
+        frame = w_dict.get("frame")
+        if frame is None or not frame.winfo_exists():
+            return
+        frame.configure(
+            fg_color="#1d3852" if is_selected else "#212427",
+            border_width=1 if is_selected else 0,
+            border_color="#4daafc",
+        )
+
+    def _bind_vol_row_events(self, label_id, w_dict):
+        """Bind multi-select left-click (plain/Ctrl/Shift) and right-click context menu on a label row."""
+        row_click_widgets = (w_dict["frame"], w_dict["badge"], w_dict["name"], w_dict["stats"], w_dict["time"])
+        menu_widgets = row_click_widgets + (w_dict["checkbox"],)
+
+        def _on_left(event, lid=label_id):
+            self._on_vol_row_left_click(lid, event)
+
+        def _on_right(event, lid=label_id):
+            self._show_vol_label_context_menu(lid, event)
+            return "break"
+
+        # CTkFrame/CTkLabel/CTkCheckBox.bind already delegates to their internal _canvas/_label/_text_label
+        for target in row_click_widgets:
+            if target is not None:
+                target.bind("<Button-1>", _on_left, add="+")
+        for target in menu_widgets:
+            if target is not None:
+                target.bind("<Button-3>", _on_right, add="+")
+                if sys.platform == "darwin":
+                    target.bind("<Button-2>", _on_right, add="+")
+
+    def _update_vol_selection_header(self):
+        """Show selected label count in the Label Volumes header when rows are selected."""
+        base = getattr(self, "_vol_base_total_str", "")
+        if not base or not hasattr(self, "lbl_vol_total"):
+            return
+        n_sel = len(getattr(self, "_selected_vol_labels", set()))
+        if n_sel > 0:
+            self.lbl_vol_total.configure(text=f"{base}  •  {n_sel} selected (Right-click to delete)")
+        else:
+            self.lbl_vol_total.configure(text=base)
+
+    def _sync_vol_row_selection_visuals(self):
+        """Synchronize all Label Volumes row checkboxes and highlight borders with `_selected_vol_labels`."""
+        selected = getattr(self, "_selected_vol_labels", set())
+        for lid, w_dict in getattr(self, "_vol_row_widgets", {}).items():
+            is_sel = lid in selected
+            if "sel_var" in w_dict and bool(w_dict["sel_var"].get()) != is_sel:
+                w_dict["sel_var"].set(is_sel)
+            self._style_vol_row(w_dict, is_sel)
+        self._update_vol_selection_header()
+
+    def _on_vol_row_checkbox_toggle(self, label_id, sel_var):
+        """Toggle a single label in the multi-selection set via its row checkbox."""
+        self.record_user_activity()
+        if not hasattr(self, "_selected_vol_labels") or self._selected_vol_labels is None:
+            self._selected_vol_labels = set()
+        if bool(sel_var.get()):
+            self._selected_vol_labels.add(label_id)
+            self._vol_select_anchor = label_id
+        else:
+            self._selected_vol_labels.discard(label_id)
+        self._sync_vol_row_selection_visuals()
+
+    def _on_vol_row_left_click(self, label_id, event=None):
+        """Support plain click, Ctrl+Click toggle, and Shift+Click range selection on label rows."""
+        self.record_user_activity()
+        if not hasattr(self, "_selected_vol_labels") or self._selected_vol_labels is None:
+            self._selected_vol_labels = set()
+        state = getattr(event, "state", 0) if event is not None else 0
+        ctrl_held = bool(state & 0x0004)
+        shift_held = bool(state & 0x0001)
+        order = list(getattr(self, "_vol_labels_order", []))
+
+        if shift_held and getattr(self, "_vol_select_anchor", None) in order and label_id in order:
+            i0 = order.index(self._vol_select_anchor)
+            i1 = order.index(label_id)
+            lo, hi = (i0, i1) if i0 <= i1 else (i1, i0)
+            if not ctrl_held:
+                self._selected_vol_labels.clear()
+            self._selected_vol_labels.update(order[lo : hi + 1])
+        elif ctrl_held:
+            if label_id in self._selected_vol_labels:
+                self._selected_vol_labels.discard(label_id)
+            else:
+                self._selected_vol_labels.add(label_id)
+                self._vol_select_anchor = label_id
+        else:
+            if self._selected_vol_labels == {label_id}:
+                self._selected_vol_labels.clear()
+                self._vol_select_anchor = None
+            else:
+                self._selected_vol_labels = {label_id}
+                self._vol_select_anchor = label_id
+
+        self._sync_vol_row_selection_visuals()
+
+    def select_all_vol_labels(self):
+        """Select every label currently listed in the Label Volumes panel."""
+        self._selected_vol_labels = set(getattr(self, "_vol_labels_order", []))
+        self._sync_vol_row_selection_visuals()
+
+    def clear_vol_label_selection(self):
+        """Clear all selected rows in the Label Volumes panel."""
+        self._selected_vol_labels = set()
+        self._vol_select_anchor = None
+        self._sync_vol_row_selection_visuals()
+
+    def _show_vol_label_context_menu(self, clicked_label_id, event=None):
+        """Show right-click context menu to delete one, multiple selected, or all other labels."""
+        if self.mask_data is None:
+            return
+        self.record_user_activity()
+
+        all_lids = list(getattr(self, "_vol_labels_order", []))
+        if clicked_label_id not in all_lids:
+            return
+
+        selected = set(getattr(self, "_selected_vol_labels", set())) & set(all_lids)
+        w_dict = getattr(self, "_vol_row_widgets", {}).get(clicked_label_id, {})
+        clicked_name = w_dict.get("disp_name") or self.label_names.get(clicked_label_id) or f"Label {clicked_label_id}"
+
+        menu = tk.Menu(
+            self,
+            tearoff=0,
+            bg="#2b2d30",
+            fg="#ffffff",
+            activebackground="#1f6aa5",
+            activeforeground="#ffffff",
+            bd=1,
+        )
+
+        if len(selected) >= 2 and clicked_label_id in selected:
+            sel_sorted = sorted(selected)
+            others = [lid for lid in all_lids if lid not in selected]
+            menu.add_command(
+                label=f"Delete Selected Labels ({len(sel_sorted)} labels)",
+                command=lambda ids=sel_sorted: self.delete_labels(ids),
+            )
+            if others:
+                menu.add_command(
+                    label=f"Keep Only Selected ({len(sel_sorted)}) — Delete Other {len(others)}",
+                    command=lambda ids=others: self.delete_labels(ids),
+                )
+            menu.add_separator()
+            menu.add_command(
+                label=f'Delete Only "{clicked_name}" (ID {clicked_label_id})',
+                command=lambda lid=clicked_label_id: self.delete_labels([lid]),
+            )
+        else:
+            others = [lid for lid in all_lids if lid != clicked_label_id]
+            menu.add_command(
+                label=f'Delete Label "{clicked_name}" (ID {clicked_label_id})',
+                command=lambda lid=clicked_label_id: self.delete_labels([lid]),
+            )
+            if others:
+                menu.add_command(
+                    label=f'Keep Only "{clicked_name}" (Delete Other {len(others)})',
+                    command=lambda ids=others: self.delete_labels(ids),
+                )
+
+        if len(all_lids) > 1 or selected:
+            menu.add_separator()
+            if len(all_lids) > 1 and len(selected) < len(all_lids):
+                menu.add_command(label=f"Select All Labels ({len(all_lids)})", command=self.select_all_vol_labels)
+            if selected:
+                menu.add_command(label="Clear Selection", command=self.clear_vol_label_selection)
+
+        if event is not None and hasattr(event, "x_root") and hasattr(event, "y_root"):
+            x, y = event.x_root, event.y_root
+        else:
+            x, y = self.winfo_pointerxy()
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
+
+    def _ensure_labels_in_multilabel_list(self, label_ids):
+        """Ensure any present/restored label IDs exist in `combo_value` and restore backed-up names."""
+        if not label_ids:
+            return
+        backup = getattr(self, "_deleted_label_names_backup", None)
+        if backup:
+            for lid in label_ids:
+                if lid in backup and not self.label_names.get(lid):
+                    self.label_names[lid] = backup.pop(lid)
+
+        combo = getattr(self, "combo_value", None)
+        if combo is None or not combo.winfo_exists():
+            return
+        try:
+            cur_vals = list(combo.cget("values") or [])
+        except Exception:
+            return
+        cur_set = set(cur_vals)
+        missing = [str(int(lid)) for lid in label_ids if str(int(lid)) not in cur_set]
+        if missing:
+            merged = sorted(
+                cur_set | set(missing),
+                key=lambda s: (0, int(s)) if s.isdigit() else (1, s),
+            )
+            try:
+                combo.configure(values=merged)
+            except Exception:
+                pass
+
+    def _reset_label_selection_state(self):
+        """Reset Label Volumes selection state and restore full Multi-label ID list for a new volume."""
+        backup = getattr(self, "_deleted_label_names_backup", None)
+        if backup:
+            for lid, old_name in backup.items():
+                if not self.label_names.get(lid):
+                    self.label_names[lid] = old_name
+        self._selected_vol_labels = set()
+        self._vol_select_anchor = None
+        self._deleted_label_names_backup = {}
+        combo = getattr(self, "combo_value", None)
+        if combo is not None and combo.winfo_exists():
+            try:
+                max_lid = 100
+                if self.mask_data is not None and self.mask_data.size > 0:
+                    max_lid = max(100, int(np.max(self.mask_data)))
+                full_vals = [str(i) for i in range(1, max_lid + 1)]
+                if list(combo.cget("values") or []) != full_vals:
+                    combo.configure(values=full_vals)
+            except Exception:
+                pass
+
+    def delete_labels(self, label_ids):
+        """
+        Delete one or more segmentation labels from the 3D mask volume, overlay display,
+        Mask-Only preview, Label Volumes panel, and Multi-label dropdown list (with Undo support).
+        """
+        if self.mask_data is None:
+            return False
+        del_ids = sorted({int(v) for v in label_ids if int(v) > 0})
+        if not del_ids:
+            return False
+
+        self.record_user_activity()
+
+        # Record full 3D Undo snapshot so Ctrl+Z restores deleted labels cleanly
+        if hasattr(self, "push_undo"):
+            self.push_undo(force_3d=True)
+
+        # Low-memory in-place voxel zeroing (avoids full-volume temporary masks on 512x512x160+ scans)
+        step = max(1, min(16, self.mask_data.shape[0]))
+        if self.mask_data.dtype == np.uint8:
+            lut = np.arange(256, dtype=np.uint8)
+            for lid in del_ids:
+                if 0 < lid < 256:
+                    lut[lid] = 0
+            for i in range(0, self.mask_data.shape[0], step):
+                sl = self.mask_data[i : i + step]
+                sl[...] = lut[sl]
+        else:
+            del_arr = np.array(del_ids, dtype=self.mask_data.dtype)
+            for i in range(0, self.mask_data.shape[0], step):
+                sl = self.mask_data[i : i + step]
+                sl[np.isin(sl, del_arr)] = 0
+
+        # Remove deleted labels from custom names (backed up for Ctrl+Z Undo) and active time map for current scan
+        if not hasattr(self, "_deleted_label_names_backup") or self._deleted_label_names_backup is None:
+            self._deleted_label_names_backup = {}
+        for lid in del_ids:
+            old_name = self.label_names.pop(lid, None)
+            if old_name:
+                self._deleted_label_names_backup[lid] = old_name
+
+        cur_img = (
+            self.file_list[self.current_index]
+            if (getattr(self, "file_list", None) and 0 <= getattr(self, "current_index", -1) < len(self.file_list))
+            else ""
+        )
+        if cur_img:
+            cur_times = self.active_annotation_times.get(os.path.basename(cur_img))
+            if isinstance(cur_times, dict):
+                for lid in del_ids:
+                    cur_times.pop(lid, None)
+
+        if hasattr(self, "_selected_vol_labels") and self._selected_vol_labels is not None:
+            self._selected_vol_labels.difference_update(del_ids)
+        if getattr(self, "_vol_select_anchor", None) in del_ids:
+            self._vol_select_anchor = None
+
+        # Remove deleted label IDs from Multi-label Val dropdown and sync active selection if needed
+        del_str_set = {str(lid) for lid in del_ids}
+        combo = getattr(self, "combo_value", None)
+        if combo is not None and combo.winfo_exists():
+            try:
+                cur_vals = list(combo.cget("values") or [])
+                new_vals = [v for v in cur_vals if v not in del_str_set]
+                if not new_vals:
+                    new_vals = ["1"]
+                combo.configure(values=new_vals)
+
+                active_str = str(combo.get()).strip()
+                if active_str in del_str_set or active_str not in new_vals:
+                    _, remaining_present = self._bincount_positive_labels(self.mask_data)
+                    next_val = None
+                    for rem in remaining_present:
+                        if str(rem) in new_vals:
+                            next_val = str(rem)
+                            break
+                    if next_val is None:
+                        next_val = new_vals[0]
+                    combo.set(next_val)
+                    self.on_value_selection(next_val)
+            except Exception:
+                pass
+
+        self._color_lut_dirty = True
+        self._last_vol_stats_state = None
+        if hasattr(self, "set_unsaved_status"):
+            self.set_unsaved_status()
+        if hasattr(self, "update_views"):
+            self.update_views()
+        self.update_volume_stats()
+        return True
 
     def _clear_vol_scroll_frame(self):
         for w in getattr(self, "_vol_row_widgets", {}).values():
@@ -316,6 +688,10 @@ class StatsLoggerMixin:
             except Exception:
                 pass
         self._vol_row_widgets = {}
+        self._vol_labels_order = []
+        if getattr(self, "_selected_vol_labels", None):
+            self._selected_vol_labels.clear()
+        self._vol_select_anchor = None
         if getattr(self, "_vol_empty_label", None):
             try:
                 self._vol_empty_label.destroy()
